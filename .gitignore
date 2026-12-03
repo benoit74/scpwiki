@@ -1,0 +1,9 @@
+__pycache__/
+*.pyc
+.venv/
+.hatch/
+data/
+work/
+*.zim
+*.warc
+*.warc.gz
