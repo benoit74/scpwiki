@@ -47,7 +47,23 @@ Out of scope per the earlier decision, to be its own ZIM and its own request. Wo
 that pagination there is driven by JS click events, so it needs `--clickSelector` or a custom
 behavior — a different mechanism from the offset chains, not a reuse of this work.
 
-## 6. Should the enumerator fall back off Crom?
+## 6. Should enumeration move to the sitemap rather than Crom?
+
+**The SCP wiki publishes a sitemap** — advertised in `robots.txt`, a 17-file index of
+~10,000 URLs each, with `<lastmod>` on nearly every entry. I went to a third-party index
+without checking, which was the wrong order: `zimit` already has `--useSitemap`, and
+`<lastmod>` is exactly the staleness key the chunk cache needs.
+
+It is not a straight swap, though. The sitemap carries ~170,000 URLs against Crom's 25,513
+content pages, so it evidently includes forum threads, system pages and variants — all of
+which would need filtering. And it has no category, tags or rating, which is what the
+stratified sampling relies on.
+
+So: sitemap as the portable default with a per-site filter, Crom kept for the metadata? Or
+sitemap for the URL set and Crom only for `revisionCount`? The latter removes the hard
+dependency on a third party for *what exists* while keeping the cheap staleness signal.
+
+## 7. Should the enumerator fall back off Crom?
 
 Everything currently depends on Crom's GraphQL index for the page list. It is a third party,
 and if it goes away the design needs Wikidot's own `/system:list-all-pages`. A fallback was

@@ -41,6 +41,65 @@ complete ZIM. So #436 is closer than it looks. But:
    membership, each page's upstream revision, the crawler version, and completeness.
 6. **convert** once over every chunk's archive directory.
 
+## Where the seed list comes from, generically
+
+A ladder, most to least portable. The first rung turns out to cover far more than I
+assumed:
+
+1. **`sitemap.xml`** — the standard, already supported by `--useSitemap`, and it very
+   often carries `<lastmod>`, which *is* the staleness key the cache needs. The SCP wiki
+   publishes one in `robots.txt`: a sitemap index of 17 files, ~10,000 URLs each, with
+   `<lastmod>` on 10,000 of 10,001 entries in the first file. **I used a third-party index
+   without checking for this first, which was a mistake** — see the caveat below.
+2. **A platform API with a modification timestamp** — WordPress `wp-json/.../posts`
+   (`modified`), Discourse, GitLab/Gitea, Wikidot via a third-party index. Site-specific
+   but mechanical.
+3. **The site's own "all pages" or archive index**, usually paginated. Scrapeable, but the
+   most site-specific rung and the least likely to carry timestamps.
+4. **A previous crawl of the same site.** This is the one worth emphasising: once a site has
+   been crawled, its `pages.jsonl` *is* the seed list. An unenumerable site becomes an
+   enumerable one after the first pass, so the first run is the only one that must spider.
+5. **A CDX index** (Wayback) for the domain — third party and incomplete, but a real
+   fallback.
+
+**Staleness when the index has no timestamp.** HTTP conditional requests look like the
+generic answer and mostly are not: the SCP wiki sends `cache-control: no-store`, no
+`Last-Modified`, and an `ETag` that **changes between two identical requests** — so a
+cheap HEAD probe would mark every page stale forever. Worth attempting per site and
+verifying with exactly that double-request check before trusting it. Where nothing is
+available, the cache degrades to a TTL, which is still better than nothing.
+
+**Caveat on rung 1 for our case:** the sitemap lists ~170,000 URLs against the 25,513
+content pages the third-party index reports, so it evidently includes forum threads, system
+pages and per-page variants. Sitemap enumeration would therefore still need the filtering
+and classification work — and it gives no category, tags or rating, which is what let us
+draw a stratified sample. So the right default is *sitemap first, with a per-site filter*,
+falling back to an index API when one exists and offers more.
+
+## When you cannot enumerate at all
+
+The chunked design assumes a list, but it does not have to be given one up front — it can
+own the frontier instead:
+
+- **Persist the frontier outside the crawler** as `url -> state`. Crawl a bounded slice,
+  harvest the in-scope links it discovered, write them back, repeat. Each chunk is a
+  wavefront slice, and the run is resumable because the frontier is durable rather than
+  living in the crawler's redis.
+- **Shard by URL hash, not by position.** Content-defined boundaries need a complete,
+  sortable list; a frontier does not have one, and discovery order varies between runs. If a
+  URL's chunk is `hash(url) % N` then its chunk is fixed forever regardless of when it was
+  discovered, which is what keeps the cache valid. The cost is losing locality — a shard
+  mixes unrelated pages — and that N must be chosen up front, since changing it reshuffles
+  everything.
+- **A dry-run discovery pass** (`--dryRun`) can enumerate without writing WARCs, but it
+  still loads every page in a browser, so it is not cheap — it mainly saves the conversion,
+  not the crawl. Reusing the previous run's `pages.jsonl` (rung 4) is the better trade.
+
+So the honest summary: enumeration is an *optimisation* that buys positive scope control,
+a real progress fraction and stable chunk identity. Without it the chunked machinery still
+works via hash sharding and a durable frontier; you lose the progress fraction and the
+locality, and the first run cannot be bounded in advance.
+
 ### `#333`'s caching question has a concrete answer
 
 > most pages are however static … some caching could definitely help, but I have no idea how
