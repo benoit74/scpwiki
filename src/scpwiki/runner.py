@@ -12,6 +12,7 @@ restarting.
 """
 
 import argparse
+import collections
 import json
 import re
 import subprocess
@@ -118,8 +119,15 @@ def crawl_chunk(
     workers: int,
     slugs: dict[str, str],
     repair_rounds: int = 2,
+    repair_only: list[str] | None = None,
 ) -> dict:
     """Crawl one chunk, then immediately re-crawl any page captured partially.
+
+    `repair_only` resumes a chunk left `incomplete` by an earlier run: the main
+    pass is skipped entirely and just those pages are re-crawled, into the same
+    collection, so every page that was already captured is kept. Without it a
+    resume would re-crawl the whole chunk to fix two pages, discarding the other
+    eighteen captures to no purpose.
 
     A page that outruns its load budget is still recorded as crawled and the chunk
     still exits 0, so without this the partial capture is banked as success. We
@@ -129,16 +137,19 @@ def crawl_chunk(
     different set of slow pages and never converge.
     """
     collection = f"chunk-{chunk.chunk_id}"
-    # Crom indexes pages under http://<host>/<slug>; the crawl must seed the
-    # canonical https URL instead, so map each chunk URL back through its slug.
-    seeds = [profile.seed_url(slugs[url]) for url in chunk.urls]
-
-    code, seconds, incomplete = _run_pass(
-        profile, work, image, collection, seeds,
-        workers=workers, patient=False, tag="main",
-    )
     repaired: list[str] = []
     rounds = 0
+
+    if repair_only:
+        code, seconds, incomplete = 0, 0.0, set(repair_only)
+    else:
+        # Crom indexes pages under http://<host>/<slug>; the crawl must seed the
+        # canonical https URL instead, so map each chunk URL back through its slug.
+        seeds = [profile.seed_url(slugs[url]) for url in chunk.urls]
+        code, seconds, incomplete = _run_pass(
+            profile, work, image, collection, seeds,
+            workers=workers, patient=False, tag="main",
+        )
     while code == 0 and incomplete and rounds < repair_rounds:
         rounds += 1
         targets = sorted(incomplete)
@@ -147,7 +158,8 @@ def crawl_chunk(
         # One worker and a patient budget: a slow page gets the whole browser.
         repair_code, repair_seconds, still = _run_pass(
             profile, work, image, collection, targets,
-            workers=1, patient=True, tag=f"repair{rounds}",
+            workers=1, patient=True,
+            tag=f"repair{int(time.time())}-{rounds}",
         )
         seconds += repair_seconds
         if repair_code != 0:
@@ -181,6 +193,12 @@ def main(argv: list[str] | None = None) -> int:
         default=2,
         help="how many times to re-crawl a chunk's partially captured pages "
         "before giving up on them (default 2)",
+    )
+    parser.add_argument(
+        "--fail-on-incomplete",
+        action="store_true",
+        help="exit non-zero if any chunk is still incomplete after repair, rather "
+        "than building a ZIM with known gaps (recommended for a production run)",
     )
     parser.add_argument(
         "--allow-incomplete",
@@ -217,11 +235,23 @@ def main(argv: list[str] | None = None) -> int:
 
     for index, chunk in enumerate(chunks, 1):
         record = manifest["chunks"].get(chunk.chunk_id, {})
-        if record.get("status") == "done" and record.get(
-            "content_key"
-        ) == chunk.content_key:
+        unchanged = record.get("content_key") == chunk.content_key
+        if record.get("status") == "done" and unchanged:
             print(f"[{index}/{len(chunks)}] {chunk.chunk_id} already done, skipping")
             continue
+
+        # An `incomplete` chunk has good captures for most of its pages; only the
+        # recorded partial ones need another go.
+        resume_pages: list[str] | None = None
+        if (
+            record.get("status") == "incomplete"
+            and unchanged
+            and record.get("incomplete_pages")
+        ):
+            resume_pages = list(record["incomplete_pages"])
+            print(f"[{index}/{len(chunks)}] {chunk.chunk_id} incomplete: "
+                  f"repairing {len(resume_pages)} page(s) only, "
+                  f"keeping {chunk.size - len(resume_pages)} existing capture(s)")
 
         attempts = record.get("attempts", 0)
         while attempts <= args.retries:
@@ -235,7 +265,18 @@ def main(argv: list[str] | None = None) -> int:
                 profile, chunk, args.work, args.image,
                 workers=args.workers, slugs=slugs,
                 repair_rounds=0 if args.allow_incomplete else args.repair_rounds,
+                repair_only=resume_pages,
             )
+            if resume_pages:
+                # Carry forward what earlier passes already fixed, and fall back
+                # to a full re-crawl next time if repairing stops helping.
+                outcome["repaired_pages"] = sorted(
+                    set(outcome["repaired_pages"]) | set(record.get("repaired_pages", []))
+                )
+                outcome["seconds"] = round(
+                    outcome["seconds"] + record.get("seconds", 0), 1
+                )
+                resume_pages = None
             if outcome["exit_code"] != 0:
                 status = "failed"
             elif outcome["incomplete_pages"] and not args.allow_incomplete:
@@ -258,17 +299,27 @@ def main(argv: list[str] | None = None) -> int:
             if status == "done":
                 break
 
-    done = sum(
-        1 for c in manifest["chunks"].values() if c.get("status") == "done"
+    states = collections.Counter(
+        c.get("status", "?") for c in manifest["chunks"].values()
     )
-    failed = [
-        cid for cid, c in manifest["chunks"].items() if c.get("status") != "done"
-    ]
     total_seconds = sum(c.get("seconds", 0) for c in manifest["chunks"].values())
-    print(f"\n{done}/{len(chunks)} chunks done in {total_seconds:.0f}s total")
-    if failed:
-        print(f"FAILED chunks: {failed}")
-    return 1 if failed else 0
+    print(f"\n{states['done']}/{len(chunks)} chunks done in {total_seconds:.0f}s total")
+    for state in ("incomplete", "failed"):
+        if not states[state]:
+            continue
+        print(f"{states[state]} chunk(s) {state}:")
+        for cid, c in manifest["chunks"].items():
+            if c.get("status") != state:
+                continue
+            pages = c.get("incomplete_pages") or []
+            print(f"  {cid} ({len(pages)} page(s)) — re-running repairs only these")
+    if states["failed"]:
+        return 1
+    if states["incomplete"]:
+        print("\nIncomplete chunks keep their good captures; re-running this "
+              "command repairs only the pages listed above.")
+        return 1 if args.fail_on_incomplete else 0
+    return 0
 
 
 if __name__ == "__main__":

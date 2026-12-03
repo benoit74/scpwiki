@@ -96,3 +96,36 @@ def test_repair_disabled_skips_the_pass(monkeypatch, tmp_path):
     )
     assert len(calls) == 1
     assert outcome["incomplete_pages"] == sorted(SLOW)
+
+
+def test_resume_of_an_incomplete_chunk_repairs_only_listed_pages(
+    monkeypatch, tmp_path
+):
+    """Resuming must keep the captures that worked.
+
+    Without `repair_only` the main pass runs again and re-crawls all 20 pages to
+    fix 2, discarding 18 perfectly good captures for nothing.
+    """
+    calls, runner = _record_passes(monkeypatch, [(0, 25.0, set())])
+    outcome = runner.crawl_chunk(
+        EN, CHUNK, tmp_path, "img", workers=2, slugs=SLUGS,
+        repair_only=sorted(SLOW),
+    )
+    assert len(calls) == 1, "no main pass on resume, only the repair"
+    assert calls[0]["tag"].startswith("repair")
+    assert sorted(calls[0]["seeds"]) == sorted(SLOW)
+    assert calls[0]["workers"] == 1
+    assert calls[0]["patient"] is True
+    assert outcome["incomplete_pages"] == []
+    assert sorted(outcome["repaired_pages"]) == sorted(SLOW)
+
+
+def test_resume_reports_pages_that_stay_partial(monkeypatch, tmp_path):
+    stubborn = sorted(SLOW)[:1]
+    calls, runner = _record_passes(monkeypatch, [(0, 25.0, set(stubborn))])
+    outcome = runner.crawl_chunk(
+        EN, CHUNK, tmp_path, "img", workers=2, slugs=SLUGS,
+        repair_only=sorted(SLOW), repair_rounds=1,
+    )
+    assert len(calls) == 1
+    assert outcome["incomplete_pages"] == stubborn

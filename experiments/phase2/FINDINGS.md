@@ -202,6 +202,23 @@ Putting the patient budget only in the repair pass also keeps it affordable: rai
 never needed it, and `postLoadDelay` is worse still — a flat per-page cost, ~106 h over
 25,513 pages at the 15 s first tried.
 
+**An `incomplete` chunk is repaired on resume, not re-crawled.** The manifest records
+*which* pages are partial, so a later run skips the main pass entirely and re-crawls only
+those, keeping every capture that worked. The first cut of this got it wrong: `incomplete`
+simply failed the `status == "done"` skip test, so the next run re-crawled all ~20 pages to
+fix two — throwing away eighteen good captures for nothing.
+
+`--fail-on-incomplete` is the other half of the choice: a production run should refuse to
+build a ZIM with known gaps rather than ship one quietly. Default is to proceed and report,
+which suits the exploratory phases.
+
+**The S3 cache is completeness-aware.** `cache_key` folds in whether the capture was
+complete, because membership and page revisions are both unchanged when a page merely
+outran its load budget — so without it a partial chunk would satisfy the cache and be reused
+by every later run. An incomplete chunk therefore fails `is_reusable`, but can still be
+pulled down via `fetch_for_repair` so its good pages are kept and only the missing ones are
+re-crawled.
+
 Detection is scoped to one pass's log files deliberately: the crawler appends a new log per
 run, so scanning them all would keep re-reporting a page a later pass had already repaired.
 

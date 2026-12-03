@@ -28,18 +28,25 @@ from scpwiki.chunk import Chunk
 KEY_PREFIX = "chunks"
 
 
-def cache_key(chunk: Chunk, crawler_version: str) -> str:
+def cache_key(chunk: Chunk, crawler_version: str, *, complete: bool = True) -> str:
     """The single value that decides whether a stored chunk may be reused.
 
     Covers the chunk's membership, its pages' revisions (both already folded into
-    `content_key`) and the crawler version. It deliberately does **not** cover the
-    warc2zim version: chunks hold raw captures, so a conversion-side fix is applied
-    by re-running the build over the same chunks rather than re-crawling them.
+    `content_key`), the crawler version, and whether the capture was complete. It
+    deliberately does **not** cover the warc2zim version: chunks hold raw
+    captures, so a conversion-side fix is applied by re-running the build over the
+    same chunks rather than re-crawling them.
+
+    Completeness has to be part of this. Membership and revisions are unchanged
+    when a page merely outran its load budget, so without it a partially captured
+    chunk would satisfy the cache and be reused by every later run -- making the
+    loss permanent on a site whose defining trait is being intermittently slow.
     """
     digest = hashlib.sha256()
     digest.update(chunk.content_key.encode())
     digest.update(b"|crawler=")
     digest.update(crawler_version.encode())
+    digest.update(b"|complete=1" if complete else b"|complete=0")
     return digest.hexdigest()[:16]
 
 
@@ -76,16 +83,38 @@ class ChunkStore:
         )
 
     def is_reusable(self, chunk: Chunk) -> bool:
-        """True when the bucket already holds this chunk, still valid."""
+        """True when the bucket holds a **complete**, still-valid copy.
+
+        A partially captured chunk deliberately fails this: it should be fetched
+        (so its good pages are kept) and its missing pages repaired, not reused as
+        if it were whole. See `fetch_for_repair`.
+        """
         return bool(
             self._storage.has_object_matching_meta(
                 object_key(self.site, chunk),
                 tag="cache_key",
-                value=cache_key(chunk, self.crawler_version),
+                value=cache_key(chunk, self.crawler_version, complete=True),
             )
         )
 
-    def upload(self, chunk: Chunk, warc_dir: Path, manifest: bytes) -> str:
+    def fetch_for_repair(self, chunk: Chunk) -> bool:
+        """True when the bucket holds an incomplete copy worth repairing."""
+        return bool(
+            self._storage.has_object_matching_meta(
+                object_key(self.site, chunk),
+                tag="cache_key",
+                value=cache_key(chunk, self.crawler_version, complete=False),
+            )
+        )
+
+    def upload(
+        self,
+        chunk: Chunk,
+        warc_dir: Path,
+        manifest: bytes,
+        *,
+        incomplete_pages: list[str] | None = None,
+    ) -> str:
         """Archive a completed chunk's WARCs plus its manifest, and store them.
 
         Streams through a temporary file rather than memory: a chunk's WARCs can
@@ -95,6 +124,7 @@ class ChunkStore:
         if not warcs:
             raise ValueError(f"no WARCs to upload in {warc_dir}")
 
+        complete = not incomplete_pages
         key = object_key(self.site, chunk)
         with tempfile.NamedTemporaryFile(suffix=".tar.gz") as bundle:
             with tarfile.open(fileobj=bundle, mode="w:gz") as archive:
@@ -109,19 +139,31 @@ class ChunkStore:
                 fileobj=bundle,
                 key=key,
                 meta={
-                    "cache_key": cache_key(chunk, self.crawler_version),
+                    "cache_key": cache_key(
+                        chunk, self.crawler_version, complete=complete
+                    ),
                     "content_key": chunk.content_key,
                     "chunk_id": chunk.chunk_id,
                     "crawler_version": self.crawler_version,
                     "pages": str(chunk.size),
+                    "complete": "1" if complete else "0",
+                    # Which pages still need repairing, so a run resuming from the
+                    # bucket alone knows what to re-crawl without re-crawling the
+                    # chunk. Capped: S3 metadata is limited to ~2 KB per object.
+                    "incomplete_pages": ",".join(
+                        sorted(incomplete_pages or [])
+                    )[:1500],
                 },
             )
         return key
 
-    def download(self, chunk: Chunk, dest_dir: Path) -> bool:
+    def download(
+        self, chunk: Chunk, dest_dir: Path, *, complete: bool = True
+    ) -> bool:
         """Restore a stored chunk's WARCs into `dest_dir`.
 
-        Returns False when the bucket has no valid copy, so the caller crawls it.
+        Returns False when the bucket has no matching copy, so the caller crawls
+        it. Pass `complete=False` to fetch a partially captured chunk for repair.
         """
         key = object_key(self.site, chunk)
         dest_dir.mkdir(parents=True, exist_ok=True)
@@ -130,7 +172,11 @@ class ChunkStore:
                 self._storage.download_matching_fileobj(
                     key,
                     bundle,
-                    meta={"cache_key": cache_key(chunk, self.crawler_version)},
+                    meta={
+                        "cache_key": cache_key(
+                            chunk, self.crawler_version, complete=complete
+                        )
+                    },
                 )
             except Exception:  # noqa: BLE001 - a miss must fall back to crawling
                 return False

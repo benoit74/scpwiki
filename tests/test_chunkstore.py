@@ -40,3 +40,19 @@ def test_crawler_upgrade_invalidates_the_cache():
 
 def test_cache_key_is_stable_for_unchanged_inputs():
     assert cache_key(CHUNK, CRAWLER) == cache_key(CHUNK, CRAWLER)
+
+
+def test_partial_capture_must_not_satisfy_the_cache():
+    """Completeness has to be part of the reuse key.
+
+    Membership and page revisions are both unchanged when a page merely outran its
+    load budget, so without this a partially captured chunk would be reused by
+    every later run and the loss would become permanent.
+    """
+    assert cache_key(CHUNK, CRAWLER, complete=True) != cache_key(
+        CHUNK, CRAWLER, complete=False
+    )
+
+
+def test_complete_is_the_default_so_callers_cannot_reuse_a_partial_by_accident():
+    assert cache_key(CHUNK, CRAWLER) == cache_key(CHUNK, CRAWLER, complete=True)
