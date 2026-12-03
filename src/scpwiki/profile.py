@@ -5,6 +5,7 @@ knowledge lives here, so the FR and CN branches are new entries rather than new
 code.
 """
 
+import re
 from dataclasses import dataclass, field
 
 # Offset pages are the one thing enumeration cannot see (confirmed: zero of the
@@ -69,6 +70,10 @@ class Profile:
     # redirecting, and scp-4558's own offset link points at http://www.scp-wiki.net,
     # which is why a canonical-host-only scope dropped those chains.
     alias_hosts: tuple[str, ...]
+    # Wikidot serves each wiki's uploads from its own `<name>.wdfiles.com`. Stated
+    # explicitly rather than derived from canonical_host, so a branch whose file
+    # store does not follow the pattern is a one-line profile change.
+    filestore_host: str
     zim_lang: str
     title: str
     description: str
@@ -77,6 +82,25 @@ class Profile:
 
     block_hosts: list[str] = field(default_factory=lambda: list(BLOCK_HOSTS))
 
+    def foreign_filestore_rule(self) -> dict[str, str]:
+        """Block every `*.wdfiles.com` except this branch's own file store.
+
+        Wikidot gives each wiki a `<name>.wdfiles.com` host, so draft wikis and
+        other language branches leak in through embedded files: the 2026-03 EN ZIM
+        carried 1.77 GiB of scp-sandbox-3 and 700 MiB of fondationscp. Phase 2
+        still picked up scp-sandbox-3 and kaktuskontainer, and a 1,000-page sample
+        will find more, so this is a negative lookahead rather than a list of
+        names.
+
+        Trade-off to review on the Phase 3 result: a page that legitimately embeds
+        an image from another branch will lose it.
+        """
+        own = re.escape(self.filestore_host)
+        return {
+            "url": rf"^https?://(?!{own})[^/]+\.wdfiles\.com/",
+            "type": "block",
+        }
+
     def block_rules(self) -> list[dict[str, str]]:
         """browsertrix blockRules that drop ad/consent/tracking requests.
 
@@ -84,7 +108,10 @@ class Profile:
         accidentally match an unrelated host that merely contains it.
         """
         hosts = "|".join(h.replace(".", r"\.") for h in self.block_hosts)
-        return [{"url": rf"^https?://([^/]+\.)?({hosts})(:\d+)?/", "type": "block"}]
+        return [
+            {"url": rf"^https?://([^/]+\.)?({hosts})(:\d+)?/", "type": "block"},
+            self.foreign_filestore_rule(),
+        ]
 
     @property
     def all_hosts(self) -> tuple[str, ...]:
@@ -106,6 +133,7 @@ EN = Profile(
     canonical_host="scp-wiki.wikidot.com",
     # scp-wiki.net (apex, no www) does not resolve, so it is deliberately absent.
     alias_hosts=("scpwiki.com", "www.scpwiki.com", "www.scp-wiki.net"),
+    filestore_host="scp-wiki.wdfiles.com",
     zim_lang="eng",
     title="SCP Foundation",
     description=(
