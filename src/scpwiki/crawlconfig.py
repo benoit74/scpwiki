@@ -38,13 +38,21 @@ def build_config(
         if patient
         else {"pageLoadTimeout": 120, "behaviorTimeout": 60}
     )
+    # A repair pass must fetch exactly the pages it is given. Leaving link
+    # following on makes it re-walk the whole offset chain of whatever it is
+    # repairing -- seeding one `/target-audience/offset/14` produced a 14-page
+    # crawl -- and those neighbours were already captured by the main pass. What
+    # went wrong on a partial page is its subresources, not chain discovery.
+    if patient:
+        depth = 0
     return {
         "collection": collection,
         "seeds": seeds,
         # Only offset URLs are in scope for link following, so depth is consumed
         # purely by chain walking.
         "scopeType": "custom",
-        "include": [profile.offset_include()],
+        # No link following on a repair pass: see the `patient` note above.
+        "include": [] if patient else [profile.offset_include()],
         "exclude": profile.excludes,
         "depth": depth,
         "extraHops": 0,

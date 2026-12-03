@@ -228,6 +228,53 @@ banked as success — and the detector flags exactly those two. Repair logic, by
 the repair pass is seeded with the 2 flagged pages and not the other 18, uses one worker and
 the patient budget, narrows across rounds, and gives up cleanly on a page that stays slow.
 
+## S3 round trip (criteria 6 and 7)
+
+Seeded the bucket with the Phase 2 chunks as they stood — 2 complete, 6 partial,
+~170 MB — then wiped the working directory entirely and re-ran. **8/8 chunks done in
+2,374 s**, with 2 served straight from cache and 6 fetched and repaired:
+
+| chunk | pages | repaired | outcome |
+|---|---|---|---|
+| 8cd0537a5f3eb896, 218882baed420e29 | 11, 5 | — | restored from cache, not crawled |
+| 209c5fe00b469578 | 12 | 7 | done |
+| bedd2fb93d589cb9 | 14 | 6 | done |
+| 2a44c6cd783013a6 | 23 | 1 (2 rounds) | done |
+| 2255840804bd7064, a9018006e66ec794, 3869b55a388570e6 | 10, 16, 9 | 2, 1, 2 | done |
+
+`target-audience/offset/14` needed **two** repair rounds, so the narrowing loop was not
+decorative. Its chain is complete in the result: offsets 0–14 all present as responses.
+
+### The bucket has object lock, which broke the original key scheme
+
+Every repaired chunk failed to upload:
+
+```
+AccessDenied ... CreateMultipartUpload ... object protected by object lock
+```
+
+The first scheme keyed on `chunk_id` alone and relied on a re-crawl *replacing* its
+predecessor. Wasabi refuses that, so the partial copy would have stayed in place and every
+later run would have fetched and repaired it again — the cache could never improve, which is
+worse than having no cache at all because it looks like it is working.
+
+Fixed by moving the capture state into the key:
+`chunk-cache/<zim_name>/<chunk_id>/<cache_key>.tar.gz`. Each distinct capture is then its own
+immutable object, a repaired chunk lands as a new key, and the stale partial ages out under
+the retention rule. Verified against the real bucket: upload succeeds and the chunk then
+reports `reusable=True`.
+
+Two consequences for the retention decision (Q7): objects cannot be deleted while locked, so
+storage grows with each distinct capture state of a chunk rather than being replaced; and the
+8 objects written under the old scheme are orphaned and will simply age out.
+
+### Repair passes must not follow links
+
+A repair seeded with one `/target-audience/offset/14` crawled **14** pages: link following
+was still enabled, the pager links its neighbours, and the include regex admits them — yet
+all of those had already been captured by the main pass. Repair now runs `depth: 0` with no
+include rules, so one page means one page.
+
 ## Criteria status
 
 1. Phase 1 criteria hold at 100 pages — **yes** (0 defects, ads gone)
@@ -235,8 +282,10 @@ the patient budget, narrows across rounds, and gives up cleanly on a page that s
 3. Entry count by host clean — **nearly**; two draft-wiki hosts to add to `block_hosts`
 4. `mini` threshold + two-flavour build — **superseded**: saves ~1%, recommend dropping
 5. Chunk resume — **yes**, re-running skips all 8 completed chunks
-6. S3 round trip — **blocked on credentials**
-7. Chunk reuse — **blocked on credentials**
+6. S3 round trip — **yes**: wiped the working directory and rebuilt from the bucket alone,
+   8/8 chunks done
+7. Chunk reuse — **yes**: complete chunks served from cache without crawling, partial ones
+   fetched and repaired page-by-page
 8. WARC:ZIM ratio — **yes**, 1.10x
 9. `zimcheck -A` pass — **no**: still fails on dangling internal links (iosicons, nav social
    icons, avatars, and `component:pages/code/N`, which our own `/code` exclude removes)

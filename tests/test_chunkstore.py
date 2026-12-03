@@ -19,15 +19,30 @@ CHUNK = Chunk(chunk_id="aaaa1111bbbb2222", content_key="cccc3333dddd4444",
 CRAWLER = "1.15.4"
 
 
-def test_object_key_is_keyed_on_identity_not_validity():
-    """A re-crawled chunk must replace its predecessor, not pile up versions."""
-    moved = Chunk(CHUNK.chunk_id, "a-different-content-key", CHUNK.urls)
-    assert object_key("scp-wiki_en_all", CHUNK) == object_key("scp-wiki_en_all", moved)
-    assert object_key("scp-wiki_en_all", CHUNK) == "chunk-cache/scp-wiki_en_all/aaaa1111bbbb2222.tar.gz"
+def test_object_key_separates_chunk_identity_from_capture_state():
+    """Identity lives in the path; state is a separate path segment.
+
+    The state has to be in the key rather than only in metadata because the
+    bucket has object lock enabled: overwriting a key is refused, so a repaired
+    chunk must land as a *new* object rather than replacing the partial one.
+    """
+    complete = cache_key(CHUNK, CRAWLER, complete=True)
+    partial = cache_key(CHUNK, CRAWLER, complete=False)
+
+    assert object_key("scp-wiki_en_all", CHUNK, complete) == (
+        f"chunk-cache/scp-wiki_en_all/{CHUNK.chunk_id}/{complete}.tar.gz"
+    )
+    # Same chunk, different capture state -> different immutable objects.
+    assert object_key("scp-wiki_en_all", CHUNK, complete) != object_key(
+        "scp-wiki_en_all", CHUNK, partial
+    )
+    # Identity still groups them, so retention can target one chunk's prefix.
+    for state in (complete, partial):
+        assert f"/{CHUNK.chunk_id}/" in object_key("scp-wiki_en_all", CHUNK, state)
 
 
 def test_sites_do_not_collide():
-    assert object_key("scp-wiki_en_all", CHUNK) != object_key("scp-wiki_fr_all", CHUNK)
+    assert object_key("scp-wiki_en_all", CHUNK, "st") != object_key("scp-wiki_fr_all", CHUNK, "st")
 
 
 def test_revision_change_invalidates_the_cache():
@@ -110,7 +125,7 @@ def test_key_namespace_rejects_values_that_would_escape_the_prefix():
 
     for bad in ("../other", "a/b", "", ".hidden", "with space"):
         with pytest.raises(ValueError):
-            object_key(bad, CHUNK)
+            object_key(bad, CHUNK, "st")
 
 
 def test_manifest_shares_the_chunk_namespace():
