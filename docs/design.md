@@ -574,6 +574,18 @@ re-running stage 4 alone (§2.5's asymmetry). The marginal cost of a flavour is 
 `warc2zim` pass — minutes to hours — not a second crawl. That is a direct dividend of
 making chunks the durable artifact.
 
+**Correction (Phase 2): `mini` must be host-based, not size-based.** `warc2zim` has no
+per-asset size option — its filters are `--include-domains` (an append-style host
+allowlist), `--custom-css` and charset/metadata flags, and nothing size-aware. Nor can the
+crawl do it: `sizeLimit` is per-crawl and `blockRules` are URL-based, and filtering at
+capture time would destroy the one-chunk-set property that makes the second flavour cheap.
+
+So `mini` is defined by **excluding whole third-party media hosts** via
+`--include-domains`, which is available today and fits the data: the ~7 GiB is concentrated
+in a handful of hosts (`i.imgur.com`, `anchor.fm`, `upload.wikimedia.org`, `*.wixmp.com`,
+tumblr). A true per-asset cap stays an optional `warc2zim` enhancement, worth proposing only
+if the host-level cut proves too blunt — Phase 2's asset-size distribution is what decides.
+
 Phase 2 sets the cap threshold from the measured per-asset size distribution, and
 confirms the two-flavour build works off one chunk set before the full run commits to it.
 
