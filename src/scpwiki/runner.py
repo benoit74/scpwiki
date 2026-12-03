@@ -40,11 +40,20 @@ INCOMPLETE_PAGE_PATTERNS = re.compile(
 )
 
 
-def find_incomplete_pages(work: Path, collection: str) -> set[str]:
-    """Pages the crawler captured incompletely, from its own logs."""
-    pages: set[str] = set()
+def _log_files(work: Path, collection: str) -> set[Path]:
     log_dir = work / "collections" / collection / "logs"
-    for log in sorted(log_dir.glob("*.log")) if log_dir.is_dir() else []:
+    return set(log_dir.glob("*.log")) if log_dir.is_dir() else set()
+
+
+def find_incomplete_pages(logs: set[Path]) -> set[str]:
+    """Pages the crawler captured incompletely, from the logs of one pass.
+
+    Scoped to a single pass's log files on purpose: the crawler appends a new log
+    per run, and scanning all of them would keep re-reporting a page that an
+    earlier pass flagged and a later one already repaired.
+    """
+    pages: set[str] = set()
+    for log in sorted(logs):
         with log.open(errors="replace") as handle:
             for line in handle:
                 if not INCOMPLETE_PAGE_PATTERNS.search(line):
@@ -56,14 +65,48 @@ def find_incomplete_pages(work: Path, collection: str) -> set[str]:
     return pages
 
 
-def load_manifest(work: Path) -> dict:
-    path = work / MANIFEST
-    return json.loads(path.read_text()) if path.exists() else {"chunks": {}}
+def _run_pass(
+    profile: Profile,
+    work: Path,
+    image: str,
+    collection: str,
+    seeds: list[str],
+    *,
+    workers: int,
+    patient: bool,
+    tag: str,
+) -> tuple[int, float, set[str]]:
+    """Run one crawler invocation into `collection`.
 
+    Returns (exit code, seconds, pages this pass captured incompletely). Writing
+    every pass into the same collection keeps a chunk a single artifact: its WARCs
+    all land in one archive directory, which is what gets uploaded to S3 and what
+    `warc2zim` is handed.
+    """
+    config = build_config(
+        profile, seeds, collection, workers=workers, patient=patient
+    )
+    config_path = work / f"{collection}.{tag}.yaml"
+    config_path.write_text(yaml.safe_dump(config, sort_keys=False, width=200))
 
-def save_manifest(work: Path, manifest: dict) -> None:
-    path = work / MANIFEST
-    path.write_text(json.dumps(manifest, indent=1))
+    before = _log_files(work, collection)
+    started = time.monotonic()
+    result = subprocess.run(  # noqa: S603
+        [
+            "docker", "run", "--rm",
+            "--name", f"{collection}-{tag}",
+            "-v", f"{work}:/crawls",
+            "--shm-size", "2g",
+            image,
+            "crawl", "--config", f"/crawls/{config_path.name}",
+        ],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    (work / f"{collection}.{tag}.log").write_text(result.stdout + result.stderr)
+    new_logs = _log_files(work, collection) - before
+    return result.returncode, time.monotonic() - started, find_incomplete_pages(new_logs)
 
 
 def crawl_chunk(
@@ -74,36 +117,52 @@ def crawl_chunk(
     *,
     workers: int,
     slugs: dict[str, str],
-) -> tuple[int, float]:
-    """Crawl one chunk in its own collection. Returns (exit code, seconds)."""
+    repair_rounds: int = 2,
+) -> dict:
+    """Crawl one chunk, then immediately re-crawl any page captured partially.
+
+    A page that outruns its load budget is still recorded as crawled and the chunk
+    still exits 0, so without this the partial capture is banked as success. We
+    repair in place rather than retrying the chunk: re-running all ~20 pages to
+    fix two of them wastes most of the work, and because the slowness is the
+    site's rather than the page's, a full re-crawl would likely just produce a
+    different set of slow pages and never converge.
+    """
     collection = f"chunk-{chunk.chunk_id}"
     # Crom indexes pages under http://<host>/<slug>; the crawl must seed the
     # canonical https URL instead, so map each chunk URL back through its slug.
-    config = build_config(
-        profile,
-        [profile.seed_url(slugs[url]) for url in chunk.urls],
-        collection,
-        workers=workers,
-    )
-    config_path = work / f"{collection}.yaml"
-    config_path.write_text(yaml.safe_dump(config, sort_keys=False, width=200))
+    seeds = [profile.seed_url(slugs[url]) for url in chunk.urls]
 
-    started = time.monotonic()
-    result = subprocess.run(  # noqa: S603
-        [
-            "docker", "run", "--rm",
-            "--name", collection,
-            "-v", f"{work}:/crawls",
-            "--shm-size", "2g",
-            image,
-            "crawl", "--config", f"/crawls/{config_path.name}",
-        ],
-        check=False,
-        capture_output=True,
-        text=True,
+    code, seconds, incomplete = _run_pass(
+        profile, work, image, collection, seeds,
+        workers=workers, patient=False, tag="main",
     )
-    (work / f"{collection}.log").write_text(result.stdout + result.stderr)
-    return result.returncode, time.monotonic() - started, collection
+    repaired: list[str] = []
+    rounds = 0
+    while code == 0 and incomplete and rounds < repair_rounds:
+        rounds += 1
+        targets = sorted(incomplete)
+        print(f"    repairing {len(targets)} partially captured page(s), "
+              f"round {rounds}", flush=True)
+        # One worker and a patient budget: a slow page gets the whole browser.
+        repair_code, repair_seconds, still = _run_pass(
+            profile, work, image, collection, targets,
+            workers=1, patient=True, tag=f"repair{rounds}",
+        )
+        seconds += repair_seconds
+        if repair_code != 0:
+            code = repair_code
+            break
+        repaired += [page for page in targets if page not in still]
+        incomplete = still
+
+    return {
+        "exit_code": code,
+        "seconds": round(seconds, 1),
+        "repair_rounds": rounds,
+        "repaired_pages": sorted(set(repaired)),
+        "incomplete_pages": sorted(incomplete),
+    }
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -116,6 +175,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--workers", type=int, default=2)
     parser.add_argument("--image", default="local-zimit-proc:latest")
     parser.add_argument("--retries", type=int, default=2)
+    parser.add_argument(
+        "--repair-rounds",
+        type=int,
+        default=2,
+        help="how many times to re-crawl a chunk's partially captured pages "
+        "before giving up on them (default 2)",
+    )
     parser.add_argument(
         "--allow-incomplete",
         action="store_true",
@@ -165,35 +231,30 @@ def main(argv: list[str] | None = None) -> int:
                 f"({chunk.size} pages) attempt {attempts}",
                 flush=True,
             )
-            code, seconds, collection = crawl_chunk(
+            outcome = crawl_chunk(
                 profile, chunk, args.work, args.image,
                 workers=args.workers, slugs=slugs,
+                repair_rounds=0 if args.allow_incomplete else args.repair_rounds,
             )
-            # Exit 0 is not a completeness guarantee: a page that outran its load
-            # budget is recorded as crawled but captured partially. Treat that as
-            # a retryable failure rather than banking it.
-            incomplete = (
-                set() if args.allow_incomplete
-                else find_incomplete_pages(args.work, collection)
-            )
-            if code == 0 and incomplete:
-                status = "incomplete"
-            elif code == 0:
-                status = "done"
-            else:
+            if outcome["exit_code"] != 0:
                 status = "failed"
+            elif outcome["incomplete_pages"] and not args.allow_incomplete:
+                status = "incomplete"
+            else:
+                status = "done"
             manifest["chunks"][chunk.chunk_id] = {
-                **asdict(chunk),
+                **asdict(chunk), **outcome,
                 "status": status,
-                "exit_code": code,
                 "attempts": attempts,
-                "seconds": round(seconds, 1),
-                "incomplete_pages": sorted(incomplete),
             }
             save_manifest(args.work, manifest)
-            print(f"    exit {code} in {seconds:.0f}s -> {status}"
-                  + (f" ({len(incomplete)} page(s) captured partially)"
-                     if incomplete else ""))
+            detail = ""
+            if outcome["repaired_pages"]:
+                detail += f", repaired {len(outcome['repaired_pages'])}"
+            if outcome["incomplete_pages"]:
+                detail += f", {len(outcome['incomplete_pages'])} still partial"
+            print(f"    exit {outcome['exit_code']} in {outcome['seconds']:.0f}s "
+                  f"-> {status}{detail}")
             if status == "done":
                 break
 

@@ -23,8 +23,21 @@ def build_config(
     depth: int = 100,
     workers: int = 2,
     max_pages: int | None = None,
+    patient: bool = False,
 ) -> dict:
-    """Build the crawl config for one chunk of `seeds`."""
+    """Build the crawl config for one chunk of `seeds`.
+
+    `patient` is for the repair pass that re-crawls the handful of pages which
+    outran their load budget: it trades a much larger per-page budget for
+    throughput, which is affordable precisely because it runs over a few pages
+    rather than all of them. Raising these for the main pass instead would spend
+    the time on the ~90% of pages that never needed it.
+    """
+    budget = (
+        {"pageLoadTimeout": 300, "behaviorTimeout": 180, "netIdleWait": 20}
+        if patient
+        else {"pageLoadTimeout": 120, "behaviorTimeout": 60}
+    )
     return {
         "collection": collection,
         "seeds": seeds,
@@ -42,8 +55,7 @@ def build_config(
         # Wikidot times out and 503s under normal use (#402 passim), so retry
         # generously and wait patiently rather than treating a blip as a failure.
         "maxPageRetries": 4,
-        "pageLoadTimeout": 120,
-        "behaviorTimeout": 60,
+        **budget,
         "failOnFailedSeed": False,
         # R0: state is saved inside the chunk too, so a chunk that dies part-way
         # resumes instead of restarting.

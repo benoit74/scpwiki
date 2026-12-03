@@ -183,11 +183,33 @@ of which changes when a capture was merely *partial*. An incomplete chunk would 
 reused across every later run, and the loss made permanent — on a site whose defining trait
 is being intermittently slow.
 
-**Fixed in the runner**: it now parses the crawler's own logs for those events and marks such
-a chunk `incomplete` rather than `done`, so the existing retry path re-crawls it.
-`--allow-incomplete` opts out. Verified against the Phase 2 logs: 19 pages flagged across the
-6 affected chunks. A raised `pageLoadTimeout` remains cheap insurance (it only costs time on
-pages that are actually slow), but detection is what makes the cache safe.
+**Fixed in the runner, by repairing in place.** After the main pass, the runner reads the
+logs *that pass produced* and immediately re-crawls just the pages flagged, with one worker
+and a patient budget (`pageLoadTimeout` 300, `behaviorTimeout` 180, `netIdleWait` 20), into
+the same collection so the chunk stays a single artifact. Rounds narrow to whatever is still
+partial and stop after `--repair-rounds` (default 2); anything left keeps the chunk
+`incomplete`.
+
+Retrying the *chunk* was the wrong shape, and would barely have worked: 6 of 8 chunks had at
+least one slow page, so almost every chunk would have been re-crawled in full to fix one or
+two pages — and because the slowness belongs to the site rather than the page, each re-crawl
+would likely surface a *different* set of slow pages and never converge, just burning the
+retry budget. Repairing the affected pages re-crawls ~2 pages instead of ~20 and converges,
+because a lone page with the whole browser and a 300 s budget is a genuinely easier job.
+
+Putting the patient budget only in the repair pass also keeps it affordable: raising
+`pageLoadTimeout` for the main pass would spend the extra time on the ~90% of pages that
+never needed it, and `postLoadDelay` is worse still — a flat per-page cost, ~106 h over
+25,513 pages at the 15 s first tried.
+
+Detection is scoped to one pass's log files deliberately: the crawler appends a new log per
+run, so scanning them all would keep re-reporting a page a later pass had already repaired.
+
+Verified both halves. Detection, end to end against the real crawler: a deliberately starved
+config (`pageLoadTimeout: 2`) over two pages **exits 0** — so the chunk would have been
+banked as success — and the detector flags exactly those two. Repair logic, by unit test:
+the repair pass is seeded with the 2 flagged pages and not the other 18, uses one worker and
+the patient budget, narrows across rounds, and gives up cleanly on a page that stays slow.
 
 ## Criteria status
 

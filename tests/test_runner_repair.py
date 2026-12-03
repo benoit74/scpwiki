@@ -1,0 +1,98 @@
+"""The repair pass must re-crawl only the pages that were captured partially.
+
+A page that outruns its load budget is still recorded as crawled and the chunk
+still exits 0, so the partial capture needs detecting. But retrying the whole
+chunk to fix two of twenty pages wastes most of the work, and since the slowness
+belongs to the site rather than the page, a full re-crawl would likely surface a
+different set of slow pages and never converge.
+"""
+
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+
+from scpwiki.chunk import Chunk  # noqa: E402
+from scpwiki.profile import EN  # noqa: E402
+
+CHUNK = Chunk(
+    chunk_id="deadbeefdeadbeef",
+    content_key="cafecafecafecafe",
+    urls=tuple(f"http://scp-wiki.wikidot.com/scp-{n:04d}" for n in range(1, 21)),
+)
+SLUGS = {url: url.rsplit("/", 1)[-1] for url in CHUNK.urls}
+SLOW = {
+    "https://scp-wiki.wikidot.com/scp-0003",
+    "https://scp-wiki.wikidot.com/scp-0007",
+}
+
+
+def _record_passes(monkeypatch, outcomes):
+    """Replace _run_pass with a scripted stub, recording how it was called."""
+    import scpwiki.runner as runner
+
+    calls = []
+
+    def fake(profile, work, image, collection, seeds, *, workers, patient, tag):
+        calls.append({"seeds": list(seeds), "workers": workers,
+                      "patient": patient, "tag": tag})
+        return outcomes[len(calls) - 1]
+
+    monkeypatch.setattr(runner, "_run_pass", fake)
+    return calls, runner
+
+
+def test_repair_seeds_only_the_partial_pages(monkeypatch, tmp_path):
+    calls, runner = _record_passes(
+        monkeypatch,
+        [(0, 100.0, SLOW), (0, 20.0, set())],  # main flags 2, repair fixes both
+    )
+    outcome = runner.crawl_chunk(
+        EN, CHUNK, tmp_path, "img", workers=2, slugs=SLUGS
+    )
+
+    assert len(calls) == 2, "expected one main pass and one repair pass"
+    assert len(calls[0]["seeds"]) == 20, "main pass crawls the whole chunk"
+    # The point of the exercise: the repair crawls 2 pages, not 20.
+    assert sorted(calls[1]["seeds"]) == sorted(SLOW)
+    assert calls[1]["workers"] == 1, "a slow page should get the whole browser"
+    assert calls[1]["patient"] is True
+    assert outcome["incomplete_pages"] == []
+    assert sorted(outcome["repaired_pages"]) == sorted(SLOW)
+    assert outcome["repair_rounds"] == 1
+    assert outcome["seconds"] == 120.0
+
+
+def test_no_repair_pass_when_nothing_was_partial(monkeypatch, tmp_path):
+    calls, runner = _record_passes(monkeypatch, [(0, 42.0, set())])
+    outcome = runner.crawl_chunk(EN, CHUNK, tmp_path, "img", workers=2, slugs=SLUGS)
+    assert len(calls) == 1
+    assert outcome["repair_rounds"] == 0
+    assert outcome["incomplete_pages"] == []
+
+
+def test_repair_narrows_across_rounds_and_gives_up(monkeypatch, tmp_path):
+    """A page that stays slow must not loop forever, and must be reported."""
+    stubborn = {"https://scp-wiki.wikidot.com/scp-0007"}
+    calls, runner = _record_passes(
+        monkeypatch,
+        [(0, 100.0, SLOW), (0, 30.0, stubborn), (0, 30.0, stubborn)],
+    )
+    outcome = runner.crawl_chunk(
+        EN, CHUNK, tmp_path, "img", workers=2, slugs=SLUGS, repair_rounds=2
+    )
+    assert len(calls) == 3, "main + 2 repair rounds, then stop"
+    # Round 2 retries only what round 1 failed to fix.
+    assert sorted(calls[2]["seeds"]) == sorted(stubborn)
+    assert outcome["repair_rounds"] == 2
+    assert outcome["incomplete_pages"] == sorted(stubborn)
+    assert outcome["repaired_pages"] == ["https://scp-wiki.wikidot.com/scp-0003"]
+
+
+def test_repair_disabled_skips_the_pass(monkeypatch, tmp_path):
+    calls, runner = _record_passes(monkeypatch, [(0, 100.0, SLOW)])
+    outcome = runner.crawl_chunk(
+        EN, CHUNK, tmp_path, "img", workers=2, slugs=SLUGS, repair_rounds=0
+    )
+    assert len(calls) == 1
+    assert outcome["incomplete_pages"] == sorted(SLOW)
