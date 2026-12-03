@@ -1,0 +1,69 @@
+# Running Phase 4 on the Zimfarm
+
+Notes toward running the full-branch crawl on Zimfarm rather than a personal server.
+
+## Blocker: the runner spawns sibling containers
+
+`src/scpwiki/runner.py` crawls each chunk with `docker run … crawl`, because it
+orchestrates from the host. **Inside a Zimfarm task that cannot work**: the scraper *is*
+the container, and it has no docker socket to spawn siblings.
+
+The port is small, though, because `zimit` already does the right thing — it invokes the
+crawler as a plain subprocess inside its own image (`subprocess.run(["crawl", …])`). So
+the runner needs a mode that calls `crawl` directly instead of wrapping it in
+`docker run`, selected by a flag or by detecting that `crawl` is on `PATH`. Everything
+else — chunking, repair detection, the manifest, the S3 cache — is independent of how the
+crawler is launched.
+
+This is worth doing regardless of Zimfarm: it removes a dependency on the host's docker
+and makes the chunked mode something `zimit` could absorb (see
+`docs/upstream/zimit-chunked-mode.md`).
+
+## Sizing, from measured numbers
+
+| | measured | extrapolated to 25,513 pages |
+|---|---|---|
+| ZIM content | 1.75 MiB/page | **~42 GiB** |
+| WARC volume | 2.84 MiB/page | **~71 GiB** |
+| entries | 14.7/page | ~374k |
+
+Both the WARCs and the ZIM must exist at once for the final conversion, so the worker
+needs **~115 GiB of working disk**, plus headroom. The S3 cache does not reduce this: it
+buys durability and restartability, not a smaller disk, since the conversion still reads
+every WARC locally.
+
+`warc2zim` peak memory on the 1,000-page WARC set is the other number that gates this,
+and Phase 3 measures it — the pre-pass fix in
+`docs/upstream/warc2zim-revisit-resolution.md` buffers a location per response, so memory
+scales with response count and the full branch is ~10× what Phase 3 shows.
+
+## Time, and why chunk durability is what makes it viable
+
+Observed throughput at 3 chunks × 2 workers: ~11 s per *seed* page, but link-following
+inflates a chunk 3–5× (chunks seeded with 28–55 pages crawled 120–141), so the real figure
+is per *crawled* page. Phase 3's wall-clock will give the honest rate.
+
+A full-branch crawl is therefore measured in days, which is longer than a Zimfarm task
+should hold a worker. That is exactly what the chunk cache is for: a task that is cancelled
+or times out loses nothing, and the next run restores every completed chunk from S3 and
+continues. Phase 2 verified this end to end — wiped the working directory, re-ran, and 8/8
+chunks came back, 2 from cache and 6 fetched and repaired.
+
+**Open question for the Zimfarm side:** is a recipe allowed to be re-run repeatedly until
+it converges, or does a task have to complete in one go? If the latter, the full branch may
+need splitting into several recipes by seed range, each with its own ZIM — which conflicts
+with wanting one ZIM per branch.
+
+## Configuration
+
+- **S3 credentials** come from a Zimfarm secret, and the URL carries the secret key in its
+  query string. `read_s3_url()` takes a file path or `SCPWIKI_S3_URL`, never a CLI value, so
+  it does not reach the process list or a log. Credential errors are re-raised redacted.
+- **The bucket must be mutable** (object lock breaks chunk overwrite — see the findings),
+  and `check()` now proves that with a double write at startup.
+- **New flags** would need adding to `zimit`'s `offliner-definition.json` if this lands as
+  a zimit mode: `--target`, `--parallel`, `--repair-rounds`, `--fail-on-incomplete`,
+  `--s3-url-file`.
+- **`--fail-on-incomplete` should be on** for a production run: ~80% of chunks have at least
+  one partially captured page, and shipping a ZIM with known gaps is what the quality gate
+  objects to.

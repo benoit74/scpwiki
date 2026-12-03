@@ -1,0 +1,56 @@
+# Open questions
+
+Things needing a decision, with my recommendation where I have one. Nothing here blocks
+Phase 3 or the upstream drafts.
+
+## 1. Licence for this repo
+
+`github.com/benoit74/scpwiki` is public with **no LICENSE**. I deliberately did not pick
+one: a public repo without a licence leaves contributors on murky ground, but the wrong
+licence is hard to undo. openZIM convention is GPL-3.0-or-later. Say which and I will add
+it.
+
+## 2. Does Phase 4 run as one Zimfarm task or several?
+
+See `docs/zimfarm.md`. A full-branch crawl is measured in days. The chunk cache makes a
+cancelled task cheap to resume, but only if a recipe may be re-run until it converges. If a
+task must finish in one go, the branch may have to be split across recipes — which conflicts
+with one ZIM per branch.
+
+## 3. Blocking other branches' file stores — confirm the trade-off
+
+Each Wikidot wiki has its own `<name>.wdfiles.com`, which is how draft wikis and other
+branches leaked in (1.77 GiB of `scp-sandbox-3` and 700 MiB of `fondationscp` in the 2026-03
+ZIM). A negative lookahead now blocks every `*.wdfiles.com` except this branch's own.
+
+**Cost:** a page that legitimately embeds an image from another branch loses it. Phase 3's
+dangling-link report will show how often that happens; if it is common, the rule may need to
+allow cross-branch *files* while still excluding sandbox wikis.
+
+## 4. `zimcheck` still fails on dangling internal links
+
+Not yet addressed, and the remaining Phase 2 criterion. Four classes:
+
+- Apple touch icons (`local--iosicon/*`) referenced in `<head>` and never fetched by any
+  browser — could be stripped or captured.
+- Nav-sidebar social icons on `*.wdfiles.com`, referenced but not fetched.
+- `component:pages/code/N` — **self-inflicted**: our own `/code` path exclusion removes the
+  pages these link to. Probably the exclusion should be narrowed.
+- Author avatars, now largely fixed by the repair pass (99 of 101 captured, up from 37).
+
+Is a dangling `<link rel="apple-touch-icon">` worth failing a quality gate over, or should
+the custom CSS strip them?
+
+## 5. The forum, for later
+
+Out of scope per the earlier decision, to be its own ZIM and its own request. Worth noting
+that pagination there is driven by JS click events, so it needs `--clickSelector` or a custom
+behavior — a different mechanism from the offset chains, not a reuse of this work.
+
+## 6. Should the enumerator fall back off Crom?
+
+Everything currently depends on Crom's GraphQL index for the page list. It is a third party,
+and if it goes away the design needs Wikidot's own `/system:list-all-pages`. A fallback was
+planned but never built, since Crom has been reliable and exposes `revisionCount`, which is
+what makes the incremental cache work. Worth building before Phase 4 commits days of crawling
+to it?

@@ -1,0 +1,108 @@
+# [zimit] Crawl very large sites as resumable chunks
+
+**Repo:** `openzim/zimit` · **Answers:** [#436](https://github.com/openzim/zimit/issues/436)
+(resume failed crawls) and [#333](https://github.com/openzim/zimit/issues/333) (large sites
+in a reasonable manner) · **Prototype:** https://github.com/benoit74/scpwiki
+
+Proposal for a `zimit` mode that crawls from a seed list in bounded, independently
+resumable chunks, caches finished chunks in S3, and converts once at the end. Built and
+exercised on the SCP wiki ([zim-requests#402](https://github.com/openzim/zim-requests/issues/402),
+25,513 pages) through 10-, 100- and 1,000-page phases.
+
+## Why the existing pieces are not enough
+
+**`--saveState` already works**, which surprised me — a crawl hard-killed at 22 of 61 pages
+resumed and finished `crawled: 61, failed: 0`, and both segments' WARCs combined into one
+complete ZIM. So #436 is closer than it looks. But:
+
+- **The state file is not self-contained when the crawl is launched from CLI flags.** The
+  crawler merges state into its *original config* (`crawler.js:2263`), so from flags
+  `origConfig` is empty and the saved YAML holds only `state:` — no seeds, no scope.
+  Resuming means replaying every flag *and* passing `--config <state>`. Since
+  `get_crawler_cmd_line()` builds an argument list, **a zimit-driven resume must either
+  replay that list or launch the crawler from a generated config file.** The latter is
+  cleaner and worth doing for #436 on its own.
+- saveState resumes *one frontier*. It gives nothing for scope control, per-unit retry,
+  durability across machines, or incremental re-crawl.
+
+## The shape
+
+1. **enumerate** — a seed list, from whatever the site offers. `--seedFile` already accepts
+   a local path or an HTTP URL, so this needs no zimit change at all; for SCP it is a script
+   querying a third-party index.
+2. **chunk** — split the list on **content-defined** boundaries (a boundary where
+   `hash(url) % K == 0`), not positional ones. This is the crux: with positional boundaries
+   one new page shifts every later chunk's membership and invalidates the whole cache on the
+   next enumeration. Measured: inserting one page left 201 of 202 chunks reusable.
+3. **crawl** each chunk into its own collection, with `--saveState` *inside* the chunk as a
+   second line of defence.
+4. **repair** — see below; this turned out to be the load-bearing part.
+5. **cache** — upload finished chunks to S3 keyed on `chunk_id`, with a reuse key folding in
+   membership, each page's upstream revision, the crawler version, and completeness.
+6. **convert** once over every chunk's archive directory.
+
+### `#333`'s caching question has a concrete answer
+
+> most pages are however static … some caching could definitely help, but I have no idea how
+> we could implement this
+
+If the site's index exposes a per-page revision or mtime, fold a digest of it into the chunk's
+reuse key. A chunk is then reusable iff its membership *and* its pages' revisions are
+unchanged. For SCP, Crom exposes `revisionCount` for 100% of pages. With all chunks cached, a
+1,000-page run restored **8/8 chunks in 28 s, starting zero containers**, against 2,002 s to
+crawl them.
+
+Useful asymmetry: the **warc2zim version must not invalidate chunks**. Chunks hold raw
+captures, so a conversion-side fix re-applies to the whole corpus by re-running the final
+step — minutes, not days. The crawler version does invalidate.
+
+## The finding that matters most: exit 0 does not mean the content is complete
+
+When a page outruns its load budget the crawler moves on, records it as crawled, and **exits
+0**. Nothing in the exit status says the capture was partial.
+
+This is not an edge case. Across two phases, **roughly 80% of chunks** had at least one such
+page (6 of 8, then 4 of 5). On one page that silently cost **47 of 50 contributor avatars**
+while its chunk reported `done`.
+
+It also defeats the cache: membership and revisions are unchanged when a capture was merely
+*partial*, so an incomplete chunk would be stored and reused forever — worse than no cache,
+because it still looks like it is working.
+
+So the runner parses the logs *of the pass it just ran* for `Page load timed out` /
+`Skipping behaviors for slow page`, then immediately re-crawls **only** those pages, with one
+worker and no link following, into the same collection. Anything still partial keeps the
+chunk `incomplete`, which is recorded page-by-page so a later run — even on a fresh host
+restoring from S3 — repairs those pages rather than the chunk.
+
+Two things learned the hard way here:
+
+- **Retrying the chunk is the wrong shape.** At an 80% hit rate nearly every chunk would be
+  re-crawled in full to fix one or two pages, and since the slowness belongs to the site, each
+  re-crawl surfaces a *different* set and never converges.
+- **Do not tune timeouts.** Timing every repair load: 19 of 20 succeeded within 4.1–8.6 s; the
+  one failure took 321 s against a 300 s ceiling and failed anyway, then succeeded in 8.6 s on
+  retry. These are stalls, not slow pages, so no timeout value is right and every setting is
+  left at the crawler's default. Note also that setting `behaviorTimeout` *below* its 90 s
+  default is itself a way to provoke the very warning that marks a page partial.
+
+## Observations a maintainer may care about
+
+- **Chunk size in seeds does not bound the work.** Link-following inflates it unpredictably:
+  chunks seeded with 28–55 pages crawled 120–141. `maxPageLimit` is a necessary guard rail.
+- **WARC volume ≈ 2.8 MB/page** on this site, and the WARC:ZIM ratio rose from 1.10x to 1.66x
+  once repair passes started adding records. Both matter for sizing a worker.
+- **Independent chunks cost one copy of the shared chrome per chunk**, not per page — so
+  chunk independence is affordable, which is what lets an arbitrary subset be reused.
+- The bucket **must be mutable**. Object lock refuses the overwrite a re-crawled chunk needs,
+  and only on the *second* write — so a locked bucket passes every single-write credential
+  check and then fails per chunk, hours in. A `check()` that writes the same key twice catches
+  it at startup.
+
+## What I would like guidance on
+
+- Does this belong in `zimit` as a mode, or as a separate scraper (as `sotoki` is to
+  StackExchange)? Zimfarm needing one container with one entrypoint argues for zimit.
+- Is the S3 chunk cache in scope for zimit, or should it stay in the caller?
+- Would you rather see the config-file launch for #436 landed first, independently? It is
+  small, useful on its own, and this builds on it.
