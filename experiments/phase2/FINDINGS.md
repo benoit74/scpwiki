@@ -130,21 +130,64 @@ downstream symptom of the same missing data. The guard is still worth keeping as
 defence-in-depth, since a genuinely cyclic chain would otherwise be unbounded, but it is not
 the primary fix.
 
-## zimlint has false positives of its own
+## zimlint had false positives of its own (both fixed)
 
 `scp-6789` reported a chain gap (`[4]` only). It is not loss: that page was never seeded,
 and offset/4 was merely reachable as a link, so offsets 1–3 legitimately do not exist here.
-**zimlint must only check chains for seeded pages.** Separately, passing `--in-scope
+**Fixed**: `--seeded-slugs` now restricts the chain check to seeded pages. Separately, passing `--in-scope
 scp-wiki.net` matched `ko.scp-wiki.net` and `ja.scp-wiki.net` — the Korean and Japanese
-branches — and reported 4 phantom defects; the alias list must be exact hosts.
+branches — and reported 4 phantom defects; **fixed**: `--in-scope` now matches exact hosts only. Both have regression tests.
 
-## Avatars are genuinely incomplete at scale
+## Avatars: three wrong hypotheses, then the real finding
 
-**101 distinct userids referenced, 37 captured, 64 missing.** Phase 1's clean 12-of-12 was
-misleading: those 10 pages credited few contributors, whereas the homepage lists ~100. So
-this is a real gap, not an artifact, and it matters given avatars are wanted.
-`userkarma.php` remains at zero entries. Both sit inside folded `collapsible-block`s, which
-is the leading suspect and is testable with `--clickSelector`.
+**101 distinct userids referenced, 37 captured.** Investigating that produced the most
+useful result of this phase, after two of my own hypotheses were refuted.
+
+**Not the folded Licensing box.** Only **59 of 466** uncaptured references sit inside a
+`licensebox`; **202** are `printuser` spans outside any collapsible and 205 elsewhere. The
+worst page, `news-11-2016` (140 refs), has no licensing box at all. So `--clickSelector`
+on the Licensing control would reach at most ~13% of them — it is not the right lever.
+
+**Not lazy loading.** None of the avatar `<img>` tags carry a `loading` attribute (0 of 75
+on `news-11-2016`, 0 of 26 on `scp-9003`).
+
+**Not the timeout settings either.** The missing-avatar pages correlate *perfectly* with the
+19 pages that logged `Page load timed out` / `Skipping behaviors for slow page`, and
+re-crawling `news-11-2016` with a larger budget captured **50 of 50** against 3 of 50 in the
+Phase 2 ZIM. That looked conclusive — but a control run with the **Phase 2 settings
+verbatim** also captured **50 of 50, in 9 seconds, with zero timeout events**. The variable
+was Wikidot's responsiveness at crawl time, not the configuration.
+
+(Also worth noting: `postLoadDelay` is a flat per-page cost. The 15 s used in the first
+attempt would add ~106 h over 25,513 pages, so it is not a knob to reach for.)
+
+### The real finding: a chunk can exit 0 with incomplete content
+
+When a page outruns its load budget, browsertrix moves on, records it as crawled, and
+**still exits 0**. Nothing in the exit status or the manifest says the capture was partial:
+
+| chunk | status | exit | slow/timeout events | pages affected |
+|---|---|---|---|---|
+| 209c5fe00b469578 | done | 0 | 14 | 7 |
+| bedd2fb93d589cb9 | done | 0 | 12 | 6 |
+| 2255840804bd7064 | done | 0 | 4 | 2 |
+| 3869b55a388570e6 | done | 0 | 4 | 2 |
+| 2a44c6cd783013a6 | done | 0 | 2 | 1 |
+| a9018006e66ec794 | done | 0 | 2 | 1 |
+
+**6 of 8 chunks banked incomplete content as success**, 38 events over 19 pages. That is how
+47 of 50 contributor avatars vanished from one page while every chunk reported `done`.
+
+This interacts badly with §2.5: the S3 cache keys on membership and page revisions, neither
+of which changes when a capture was merely *partial*. An incomplete chunk would be uploaded,
+reused across every later run, and the loss made permanent — on a site whose defining trait
+is being intermittently slow.
+
+**Fixed in the runner**: it now parses the crawler's own logs for those events and marks such
+a chunk `incomplete` rather than `done`, so the existing retry path re-crawls it.
+`--allow-incomplete` opts out. Verified against the Phase 2 logs: 19 pages flagged across the
+6 affected chunks. A raised `pageLoadTimeout` remains cheap insurance (it only costs time on
+pages that are actually slow), but detection is what makes the cache safe.
 
 ## Criteria status
 

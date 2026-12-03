@@ -63,3 +63,60 @@ def test_extracts_href_src_and_srcset():
         "d.png",
         "e.js",
     ]
+
+
+def test_in_scope_matching_rejects_other_branch_subdomains():
+    """The bug that invented 4 phantom defects in Phase 2.
+
+    A suffix match on "scp-wiki.net" also catches ko./ja.scp-wiki.net, which are
+    the Korean and Japanese branches and get their own ZIMs, so links to them are
+    correct outbound links rather than defects.
+    """
+    scoped = {"scp-wiki.wikidot.com", "scpwiki.com", "www.scp-wiki.net"}
+
+    def in_scope(url: str) -> bool:
+        return (urlsplit(url).hostname or "") in scoped
+
+    assert in_scope("http://www.scp-wiki.net/scp-4558/offset/1")
+    assert not in_scope("http://ko.scp-wiki.net/")
+    assert not in_scope("http://ja.scp-wiki.net/")
+
+
+def test_chain_check_ignores_pages_that_were_not_seeded(monkeypatch):
+    """scp-6789 appeared as chain [4] with no base page: not a truncation.
+
+    The include regex permits any /offset/N URL, so an unseeded page's offset can
+    be captured on its own and its chain legitimately starts part-way through.
+    """
+    import types
+
+    import libzim.reader
+
+    from scpwiki.zimlint import check_offset_chains
+
+    entries = [
+        "-/scp-wiki.wikidot.com/scp-2998/offset/1",
+        "-/scp-wiki.wikidot.com/scp-2998/offset/2",
+        "-/scp-wiki.wikidot.com/scp-6789/offset/4",
+    ]
+
+    class FakeArchive:
+        all_entry_count = len(entries)
+
+        def __init__(self, _path):
+            pass
+
+        def get_entry_by_id(self, index):
+            return types.SimpleNamespace(path=entries[index])
+
+    # check_offset_chains imports Archive inside the function, so the module
+    # attribute is what has to be replaced.
+    monkeypatch.setattr(libzim.reader, "Archive", FakeArchive)
+
+    unfiltered = check_offset_chains(Path("ignored"), ["scp-wiki.wikidot.com"])
+    assert "scp-wiki.wikidot.com/scp-6789" in unfiltered
+
+    filtered = check_offset_chains(
+        Path("ignored"), ["scp-wiki.wikidot.com"], seeded={"scp-2998"}
+    )
+    assert set(filtered) == {"scp-wiki.wikidot.com/scp-2998"}

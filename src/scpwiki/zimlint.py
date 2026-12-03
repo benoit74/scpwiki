@@ -159,7 +159,13 @@ def scan(zim_path: Path, in_scope: list[str], canonical: str | None = None) -> R
                 # would file "scp-wiki.wikidot.com:443" as a foreign host and miss
                 # the very links we are hunting for.
                 host = split.hostname or ""
-                if not any(host == s or host.endswith("." + s) for s in scoped):
+                # Exact hosts only. A suffix match looked convenient but
+                # "scp-wiki.net" then also matched ko.scp-wiki.net and
+                # ja.scp-wiki.net -- the Korean and Japanese branches, which are
+                # separate ZIMs -- and reported their links as defects. The alias
+                # list is short and known (see profile.Profile.alias_hosts), so
+                # there is nothing to gain from fuzzy host matching here.
+                if host not in scoped:
                     report.outbound[host] += 1
                     continue
                 where = f"{path} -> {link}"
@@ -181,11 +187,19 @@ def scan(zim_path: Path, in_scope: list[str], canonical: str | None = None) -> R
     return report
 
 
-def check_offset_chains(zim_path: Path, hosts: list[str]) -> dict[str, list[int]]:
+def check_offset_chains(
+    zim_path: Path, hosts: list[str], seeded: set[str] | None = None
+) -> dict[str, list[int]]:
     """Group every `/offset/N` entry in the ZIM by the page it belongs to.
 
-    A gap in a page's offsets means the chain was truncated - the R2 failure mode
-    (docs/design.md §3 R2).
+    A gap in a *seeded* page's offsets means the chain was truncated - the R2
+    failure mode (docs/design.md §3 R2).
+
+    `seeded` is required to tell truncation from a page we never asked for. An
+    unseeded page's offset can still be captured because the include regex allows
+    any `/offset/N` URL, so its chain legitimately starts part-way through:
+    scp-6789 showed up as `[4]` with no base page, which is not a defect. Without
+    this filter every such page is a false positive.
     """
     from libzim.reader import Archive
 
@@ -198,6 +212,15 @@ def check_offset_chains(zim_path: Path, hosts: list[str]) -> dict[str, list[int]
         match = pattern.match(bare)
         if match and any(bare.startswith(h) for h in hosts):
             chains[match.group("base")].append(int(match.group("n")))
+    if seeded is not None:
+        chains = collections.defaultdict(
+            list,
+            {
+                base: ns
+                for base, ns in chains.items()
+                if base.split("/", 1)[-1] in seeded
+            },
+        )
     return {base: sorted(ns) for base, ns in chains.items()}
 
 
@@ -219,6 +242,12 @@ def main(argv: list[str] | None = None) -> int:
         "--canonical",
         help="canonical host; alias-host links whose path exists under it are "
         "reported as the R4 defect rather than as missing pages",
+    )
+    parser.add_argument(
+        "--seeded-slugs",
+        type=Path,
+        help="file of seeded page slugs, one per line; required for --check-chains "
+        "so an unseeded page's partial chain is not reported as a gap",
     )
     parser.add_argument(
         "--check-chains",
@@ -263,7 +292,17 @@ def main(argv: list[str] | None = None) -> int:
               f"{sum(report.outbound.values())} ({top})")
 
     if args.check_chains:
-        chains = check_offset_chains(args.zim, args.in_scope or [""])
+        seeded = None
+        if args.seeded_slugs:
+            seeded = {
+                line.strip()
+                for line in args.seeded_slugs.read_text().splitlines()
+                if line.strip()
+            }
+        else:
+            print("\n  note: no --seeded-slugs given, so an unseeded page's partial "
+                  "chain may show as a gap")
+        chains = check_offset_chains(args.zim, args.in_scope or [""], seeded)
         gapped = {
             base: ns for base, ns in chains.items()
             if ns and ns != list(range(1, len(ns) + 1))

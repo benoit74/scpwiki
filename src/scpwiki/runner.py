@@ -13,6 +13,7 @@ restarting.
 
 import argparse
 import json
+import re
 import subprocess
 import sys
 import time
@@ -26,6 +27,33 @@ from scpwiki.crawlconfig import build_config
 from scpwiki.profile import PROFILES, Profile
 
 MANIFEST = "manifest.json"
+
+# browsertrix logs these when a page outruns its load budget. It then moves on,
+# records the page as crawled and still exits 0 -- so the page is captured
+# *incompletely* and nothing in the exit status says so. Measured on the Phase 2
+# run: 6 of 8 chunks exited 0 with 38 such events across 19 pages, which is how
+# 47 of 50 contributor avatars went missing from one page. Left undetected, the
+# S3 cache (docs/design.md §2.5) would then store and reuse that partial chunk
+# indefinitely, making the loss permanent.
+INCOMPLETE_PAGE_PATTERNS = re.compile(
+    r"Page load timed out|Skipping behaviors for slow page"
+)
+
+
+def find_incomplete_pages(work: Path, collection: str) -> set[str]:
+    """Pages the crawler captured incompletely, from its own logs."""
+    pages: set[str] = set()
+    log_dir = work / "collections" / collection / "logs"
+    for log in sorted(log_dir.glob("*.log")) if log_dir.is_dir() else []:
+        with log.open(errors="replace") as handle:
+            for line in handle:
+                if not INCOMPLETE_PAGE_PATTERNS.search(line):
+                    continue
+                try:
+                    pages.add(json.loads(line)["details"]["page"])
+                except (ValueError, KeyError, TypeError):
+                    pages.add("<unparsed>")
+    return pages
 
 
 def load_manifest(work: Path) -> dict:
@@ -61,7 +89,7 @@ def crawl_chunk(
     config_path.write_text(yaml.safe_dump(config, sort_keys=False, width=200))
 
     started = time.monotonic()
-    result = subprocess.run(
+    result = subprocess.run(  # noqa: S603
         [
             "docker", "run", "--rm",
             "--name", collection,
@@ -75,7 +103,7 @@ def crawl_chunk(
         text=True,
     )
     (work / f"{collection}.log").write_text(result.stdout + result.stderr)
-    return result.returncode, time.monotonic() - started
+    return result.returncode, time.monotonic() - started, collection
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -88,6 +116,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--workers", type=int, default=2)
     parser.add_argument("--image", default="local-zimit-proc:latest")
     parser.add_argument("--retries", type=int, default=2)
+    parser.add_argument(
+        "--allow-incomplete",
+        action="store_true",
+        help="accept chunks whose pages outran their load budget (default: retry "
+        "them, since exit 0 does not mean the content is complete)",
+    )
     args = parser.parse_args(argv)
 
     profile = PROFILES[args.profile]
@@ -131,20 +165,36 @@ def main(argv: list[str] | None = None) -> int:
                 f"({chunk.size} pages) attempt {attempts}",
                 flush=True,
             )
-            code, seconds = crawl_chunk(
+            code, seconds, collection = crawl_chunk(
                 profile, chunk, args.work, args.image,
                 workers=args.workers, slugs=slugs,
             )
+            # Exit 0 is not a completeness guarantee: a page that outran its load
+            # budget is recorded as crawled but captured partially. Treat that as
+            # a retryable failure rather than banking it.
+            incomplete = (
+                set() if args.allow_incomplete
+                else find_incomplete_pages(args.work, collection)
+            )
+            if code == 0 and incomplete:
+                status = "incomplete"
+            elif code == 0:
+                status = "done"
+            else:
+                status = "failed"
             manifest["chunks"][chunk.chunk_id] = {
                 **asdict(chunk),
-                "status": "done" if code == 0 else "failed",
+                "status": status,
                 "exit_code": code,
                 "attempts": attempts,
                 "seconds": round(seconds, 1),
+                "incomplete_pages": sorted(incomplete),
             }
             save_manifest(args.work, manifest)
-            print(f"    exit {code} in {seconds:.0f}s")
-            if code == 0:
+            print(f"    exit {code} in {seconds:.0f}s -> {status}"
+                  + (f" ({len(incomplete)} page(s) captured partially)"
+                     if incomplete else ""))
+            if status == "done":
                 break
 
     done = sum(
