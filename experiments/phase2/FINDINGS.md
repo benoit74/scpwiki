@@ -245,7 +245,7 @@ Seeded the bucket with the Phase 2 chunks as they stood — 2 complete, 6 partia
 `target-audience/offset/14` needed **two** repair rounds, so the narrowing loop was not
 decorative. Its chain is complete in the result: offsets 0–14 all present as responses.
 
-### Timeouts: measured, and much smaller than guessed
+### Timeouts: measured, then left alone
 
 Timing every page load in the repair passes:
 
@@ -255,26 +255,32 @@ Timing every page load in the repair passes:
 | the one failure | **321.4 s**, hit the 300 s ceiling, failed anyway |
 | that same page, next round | **8.6 s**, clean |
 
-The same page with the same settings took 321 s and failed, then 8.6 s and succeeded. So the
-page is not slow — Wikidot stalls — and **a long timeout buys nothing**: waiting does not
-unstick a stall, retrying does. That one page consumed 596 s of the run where ~70 s would
-have done.
+The same page with identical settings took 321 s and failed, then 8.6 s and succeeded. These
+are **stalls, not slow pages** — so no timeout value is the right answer, and waiting longer
+buys nothing while retrying clears it.
 
-Retuned accordingly, for both passes: `pageLoadTimeout` **60 s** (~7× the slowest observed
-success, and below the crawler's own 90 s default), `behaviorTimeout` back to the **90 s**
-default — the earlier 60 was *under* it, which is itself a way to provoke "skipping behaviors
-for slow page" — and `postLoadDelay` left at 0. The repair pass no longer differs by
-patience; it differs by giving a page the whole browser and a scope of exactly itself.
+The conclusion is therefore *not* to pick a better number: `pageLoadTimeout`,
+`behaviorTimeout`, `netIdleWait` and `postLoadDelay` are now left entirely at the crawler's
+defaults (90, 90, 2, 0). The stall sits between the crawler and the browser where we cannot
+see it, so tuning against it is tuning against noise, and a general solution should not carry
+numbers fitted to one 20-page sample. It also removes a self-inflicted risk: the earlier
+`behaviorTimeout: 60` was *below* the default, which is itself a way to provoke "skipping
+behaviors for slow page" — one of the two signals that marks a page partial.
 
-### A note on the bucket: it must be mutable
+The repair pass consequently differs from the main pass only in scope — one worker, exactly
+the pages given, no link following — so the flag is named `repair` rather than `patient`.
 
-The first bucket had object lock enabled, and every repaired chunk failed to upload with
+### The bucket must be mutable, and `check()` now proves it
+
+The first bucket had object lock enabled and every repaired chunk failed to upload with
 `AccessDenied ... object protected by object lock`. Keys are `chunk_id`-based so a re-crawl
-*overwrites* its predecessor; with object lock the overwrite is refused, the partial copy
+*overwrites* its predecessor; under object lock the overwrite is refused, the partial copy
 stays, and every later run fetches and repairs it again — worse than no cache, because it
-still looks like it is working. A dedicated mutable bucket is being provided for these
-chunks. Worth a `check()`-time probe that the bucket really is writable over an existing
-key, so this fails loudly at startup rather than silently per chunk.
+still looks like it is working.
+
+`check()` now writes the same key **twice**. Object lock refuses only the second write, so a
+locked bucket passes every single-write credential check and then fails per chunk, hours in,
+which is exactly how the first bucket got through. Verified against the replacement bucket.
 
 ### Repair passes must not follow links
 
@@ -292,8 +298,9 @@ include rules, so one page means one page.
 5. Chunk resume — **yes**, re-running skips all 8 completed chunks
 6. S3 round trip — **yes**: wiped the working directory and rebuilt from the bucket alone,
    8/8 chunks done
-7. Chunk reuse — **yes**: complete chunks served from cache without crawling, partial ones
-   fetched and repaired page-by-page
+7. Chunk reuse — **yes**. With all 8 chunks complete in the bucket, a run from an empty
+   working directory restored **8/8 from cache in 28 s, starting zero containers** — against
+   2,002 s to crawl them. A partial chunk is instead fetched and repaired page-by-page.
 8. WARC:ZIM ratio — **yes**, 1.10x
 9. `zimcheck -A` pass — **no**: still fails on dangling internal links (iosicons, nav social
    icons, avatars, and `component:pages/code/N`, which our own `/code` exclude removes)
