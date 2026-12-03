@@ -551,43 +551,28 @@ preference.
 `scp-wiki.wdfiles.com` (the wiki's own file store — 43% of content, legitimate),
 `fonts.googleapis.com`, `fonts.gstatic.com`, and the canonical host itself.
 
-### 4.3 Hosts — third-party media: keep all, ship two flavours
+### 4.3 Hosts — third-party media: keep everything, one flavour
 
-**Decided: keep everything by default — fidelity first — and ship two flavours.**
+**Decided: keep all media, and ship a single flavour.** The two-flavour plan is dropped
+(2026-12-03), because Phase 2 measured what a `mini` flavour would actually save and the
+answer is ~1%:
 
-`i.imgur.com` (2.7 GiB), `anchor.fm` (2.1 GiB), `upload.wikimedia.org` (1.4 GiB),
-`*.wixmp.com` (655 MiB), `*.media.tumblr.com`, `i.postimg.cc`,
-`youtube.fuzzy.replayweb.page` are genuinely embedded in articles, so dropping them
-degrades pages. They are also ~7 GiB. Rather than trade one against the other:
+| | share of content bytes |
+|---|---|
+| the wiki's **own** hosts | **92.7%** |
+| images (png + jpeg + webp) | **79.2%** |
+| every third-party media host §4.3 once listed | **1.18%** (just `upload.wikimedia.org`) |
 
-| Flavour | Policy | Rough size |
-|---|---|---|
-| `maxi` | everything, no asset cap | Phase 2 extrapolation (~20+ GiB) |
-| `mini` | per-asset size cap (drop single assets over a threshold, which is mostly the audio/video) | Phase 2 extrapolation |
+There was no `i.imgur.com`, `anchor.fm`, `*.wixmp.com` or tumblr content at all in a
+100-page stratified sample. The ~7 GiB of third-party media in the 2026-03 ZIM was a symptom
+of the uncontrolled crawl, not of the content, and tightening scope (§4.4) already removed
+it.
 
-This matches openZIM's existing flavour convention (`maxi` / `mini` / `nopic`), so it
-needs no new concepts downstream.
-
-**The decisive point: the second flavour is almost free.** Asset policy is applied at
-conversion time, not capture time, so both flavours build from **the same chunks** by
-re-running stage 4 alone (§2.5's asymmetry). The marginal cost of a flavour is one
-`warc2zim` pass — minutes to hours — not a second crawl. That is a direct dividend of
-making chunks the durable artifact.
-
-**Correction (Phase 2): `mini` must be host-based, not size-based.** `warc2zim` has no
-per-asset size option — its filters are `--include-domains` (an append-style host
-allowlist), `--custom-css` and charset/metadata flags, and nothing size-aware. Nor can the
-crawl do it: `sizeLimit` is per-crawl and `blockRules` are URL-based, and filtering at
-capture time would destroy the one-chunk-set property that makes the second flavour cheap.
-
-So `mini` is defined by **excluding whole third-party media hosts** via
-`--include-domains`, which is available today and fits the data: the ~7 GiB is concentrated
-in a handful of hosts (`i.imgur.com`, `anchor.fm`, `upload.wikimedia.org`, `*.wixmp.com`,
-tumblr). A true per-asset cap stays an optional `warc2zim` enhancement, worth proposing only
-if the host-level cut proves too blunt — Phase 2's asset-size distribution is what decides.
-
-Phase 2 sets the cap threshold from the measured per-asset size distribution, and
-confirms the two-flavour build works off one chunk set before the full run commits to it.
+So a flavour split cannot pay for itself. If the ZIM must shrink, the only lever that reaches
+79% of the bytes is per-asset size capping or image recompression — and `warc2zim` has
+neither (its filters are `--include-domains`, `--custom-css` and charset/metadata flags).
+That would be a new upstream feature, to be justified by a real size problem rather than
+assumed.
 
 ### 4.4 Blocked outright
 
@@ -890,7 +875,7 @@ constrain the implementation, not just the output.
 | # | Decision | Consequence |
 |---|---|---|
 | Q1 | **Option A** — chunked mode upstream in zimit; SCP knowledge in this repo | §2.4 |
-| Q2 | **Keep all media; ship two flavours** (`maxi` = everything, `mini` = per-asset cap) | §4.3 — second flavour is one extra stage-4 pass, no extra crawl |
+| Q2 | **Keep all media; single flavour** — two-flavour plan dropped after Phase 2 measured `mini` at ~1% saving | §4.3 |
 | Q3 | **Fuzzy-rule** the interwiki/Crom query multiplication, don't block the hosts | §4.6, R5 |
 | Q4 | **Hide** the dead random/search controls via `--custom-css` | §1.4 |
 | Q5 | **Forum out of scope** for now; separate ZIM, separate zim-request | §1.6 |

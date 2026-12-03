@@ -88,22 +88,47 @@ ZimPath.** Two causes, and only one is ours:
 Patched with a visited-set guard (`warc2zim` branch `revisit-cycle-guard`). The deeper fix
 is to compare normalised paths when recording the target.
 
-### 2. Single-pass revisit resolution silently loses content
+### 2. Revisit resolution loses content when a worker race reorders records
 
-`scp-6000`'s chain is `[1, 2, 4]` in the ZIM — **offset/3 is missing**. The WARC shows why:
+`scp-6000`'s chain was `[1, 2, 4]` in the ZIM — **offset/3 missing**. The WARC shows a
+`revisit` for offset/3 pointing at offset/4, with offset/4's `response` appearing *after*
+it, so warc2zim's single-pass resolution could not resolve it and dropped the record with
+only a warning.
+
+**Corrected cause (the first diagnosis here was wrong).** This is not caused by chunking.
+A revisit is normally written *because* its target was already written, so the order looks
+impossible — but with `workers: 2` each worker writes **its own WARC file**:
 
 ```
-response  /scp-6000/offset/1
-response  /scp-6000/offset/2
-revisit   /scp-6000/offset/3  ->  /scp-6000/offset/4
-response  /scp-6000/offset/4        <-- AFTER the revisit that needs it
+-0.warc.gz @16152677  revisit   /scp-6000/offset/3 -> /scp-6000/offset/4   18:19:55.433Z
+-1.warc.gz @29669076  response  /scp-6000/offset/4                        18:19:55.531Z
 ```
 
-warc2zim resolves revisits in one pass, so a revisit preceding its target's response cannot
-be resolved and the record is dropped with only a warning. Phase 1 (one crawl) never hit it;
-8 chunks reorder records enough that it bites. **This is silent page loss and must be fixed
-before Phase 4** — properly, by deferring unresolved revisits to a second pass rather than
-by guarding.
+98 ms apart, in different files. Worker A fetched offset/4 and registered its payload digest
+in redis; worker B matched that digest and wrote a revisit — before A had flushed its own
+response record. warc2zim reads files in order, meets `-0` before `-1`, and so meets the
+revisit before the response exists.
+
+So **any multi-worker crawl is exposed**, chunked or not. Confirmed by rebuilding the
+Phase 1 ZIM (one chunk, same two workers): **9 unresolvable revisits**, which were simply
+never looked for. Phase 1's losses were all `resize-iframe.html?<random>` cache-buster junk,
+which is why nothing looked broken; Phase 2 lost a real article page.
+
+**Fix.** `gather_information_from_warc()` already walks every record and already computes
+`zim_path` for responses, so it can record response locations up front, pruned at the end of
+the pass to the paths revisits actually ask for. Result on the same WARCs:
+
+| | before | after |
+|---|---|---|
+| unresolvable revisits | 9 (Phase 1) / ≥1 (Phase 2) | **0** |
+| `scp-6000` chain | `[1, 2, 4]` | **`[1, 2, 3, 4]`** |
+| entries / articles | 1,270 / 152 | **1,278 / 153** |
+
+**And this subsumes bug #1.** With response locations present, the self-referential revisit
+loop exits immediately, so the cycle guard fired **0** times after the fix. The hang was a
+downstream symptom of the same missing data. The guard is still worth keeping as
+defence-in-depth, since a genuinely cyclic chain would otherwise be unbounded, but it is not
+the primary fix.
 
 ## zimlint has false positives of its own
 
