@@ -1,0 +1,150 @@
+"""Durable chunk storage on S3.
+
+A completed chunk is uploaded as it finishes, so a scraper that dies outright —
+crashed container, lost machine, fresh worker — resumes from the bucket instead of
+re-crawling days of work (docs/design.md §2.5). The same objects double as a
+cross-run cache: a chunk whose pages have not been edited upstream is never
+re-crawled at all, which is the concrete answer to zimit #333.
+
+Follows the convention already used by ifixit, sotoki, youtube and the zimfarm:
+`kiwixstorage` with a single `--s3-url-with-credentials` value. Credentials are
+supplied at run time and never stored in this repo.
+
+One object per chunk, `chunks/<site>/<chunk_id>.tar.gz`, carrying a `cache_key`
+metadata tag. Reuse is a single HEAD against that tag, so deciding whether 250
+chunks are still good costs 250 HEADs and no payload transfer.
+"""
+
+import hashlib
+import io
+import os
+import tarfile
+import tempfile
+from dataclasses import dataclass
+from pathlib import Path
+
+from scpwiki.chunk import Chunk
+
+KEY_PREFIX = "chunks"
+
+
+def cache_key(chunk: Chunk, crawler_version: str) -> str:
+    """The single value that decides whether a stored chunk may be reused.
+
+    Covers the chunk's membership, its pages' revisions (both already folded into
+    `content_key`) and the crawler version. It deliberately does **not** cover the
+    warc2zim version: chunks hold raw captures, so a conversion-side fix is applied
+    by re-running the build over the same chunks rather than re-crawling them.
+    """
+    digest = hashlib.sha256()
+    digest.update(chunk.content_key.encode())
+    digest.update(b"|crawler=")
+    digest.update(crawler_version.encode())
+    return digest.hexdigest()[:16]
+
+
+def object_key(site: str, chunk: Chunk) -> str:
+    """Stable S3 key for a chunk.
+
+    Keyed on `chunk_id` (membership only), not on `cache_key`, so a re-crawled
+    chunk replaces its predecessor instead of accumulating versions.
+    """
+    return f"{KEY_PREFIX}/{site}/{chunk.chunk_id}.tar.gz"
+
+
+@dataclass
+class ChunkStore:
+    """Upload and retrieve completed chunks.
+
+    `url` is the kiwixstorage form, e.g.
+    `https://s3.us-west-1.wasabisys.com/?keyId=…&secretAccessKey=…&bucketName=…`
+    """
+
+    url: str
+    site: str
+    crawler_version: str
+
+    def __post_init__(self):
+        from kiwixstorage import KiwixStorage  # imported late: optional dependency
+
+        self._storage = KiwixStorage(self.url)
+
+    def check(self) -> None:
+        """Fail fast on bad credentials, before a long crawl rather than after."""
+        self._storage.check_credentials(
+            list_buckets=True, bucket=True, write=True, read=True, failsafe=False
+        )
+
+    def is_reusable(self, chunk: Chunk) -> bool:
+        """True when the bucket already holds this chunk, still valid."""
+        return bool(
+            self._storage.has_object_matching_meta(
+                object_key(self.site, chunk),
+                tag="cache_key",
+                value=cache_key(chunk, self.crawler_version),
+            )
+        )
+
+    def upload(self, chunk: Chunk, warc_dir: Path, manifest: bytes) -> str:
+        """Archive a completed chunk's WARCs plus its manifest, and store them.
+
+        Streams through a temporary file rather than memory: a chunk's WARCs can
+        run to hundreds of megabytes.
+        """
+        warcs = sorted(warc_dir.glob("*.warc.gz")) + sorted(warc_dir.glob("*.warc"))
+        if not warcs:
+            raise ValueError(f"no WARCs to upload in {warc_dir}")
+
+        key = object_key(self.site, chunk)
+        with tempfile.NamedTemporaryFile(suffix=".tar.gz") as bundle:
+            with tarfile.open(fileobj=bundle, mode="w:gz") as archive:
+                for warc in warcs:
+                    archive.add(warc, arcname=f"archive/{warc.name}")
+                info = tarfile.TarInfo("chunk.json")
+                info.size = len(manifest)
+                archive.addfile(info, io.BytesIO(manifest))
+            bundle.flush()
+            bundle.seek(0)
+            self._storage.upload_fileobj(
+                fileobj=bundle,
+                key=key,
+                meta={
+                    "cache_key": cache_key(chunk, self.crawler_version),
+                    "content_key": chunk.content_key,
+                    "chunk_id": chunk.chunk_id,
+                    "crawler_version": self.crawler_version,
+                    "pages": str(chunk.size),
+                },
+            )
+        return key
+
+    def download(self, chunk: Chunk, dest_dir: Path) -> bool:
+        """Restore a stored chunk's WARCs into `dest_dir`.
+
+        Returns False when the bucket has no valid copy, so the caller crawls it.
+        """
+        key = object_key(self.site, chunk)
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(suffix=".tar.gz") as bundle:
+            try:
+                self._storage.download_matching_fileobj(
+                    key,
+                    bundle,
+                    meta={"cache_key": cache_key(chunk, self.crawler_version)},
+                )
+            except Exception:  # noqa: BLE001 - a miss must fall back to crawling
+                return False
+            bundle.flush()
+            bundle.seek(0)
+            with tarfile.open(fileobj=bundle, mode="r:gz") as archive:
+                for member in archive.getmembers():
+                    # Refuse paths that would escape dest_dir: the bundle is ours,
+                    # but extracting a tar without checking is how that stops being
+                    # true.
+                    target = os.path.normpath(os.path.join(dest_dir, member.name))
+                    if not target.startswith(str(dest_dir.resolve())) and not (
+                        Path(target).resolve().is_relative_to(dest_dir.resolve())
+                    ):
+                        raise ValueError(f"unsafe path in chunk bundle: {member.name}")
+                archive.extractall(dest_dir, filter="data")  # noqa: S202 - paths checked
+        return True

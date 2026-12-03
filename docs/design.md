@@ -646,22 +646,28 @@ No phase advances on "looks fine" — only on its criteria.
 
 ### Phase 0 — Groundwork (no ZIM)
 
+**Status 2026-12-03: complete, except the S3 round trip, which needs credentials.**
+
 Fork-free: a branch on `openzim/zimit` for the chunked mode, and this repo for the SCP
 parts (§2.4). Implement `enumerate` + `chunk` + the S3 layer + the `report` skeleton, and
 **build `zimlint`** (§7.1). Produce `seeds.jsonl` for the EN branch, the real page count,
 the category breakdown, and the chunk manifest.
 
 Exit criteria:
-1. **R0 answered first** — whether browsertrix's existing `--saveState` / `--restartsOnError`
-   already resumes an interrupted crawl. Chunking is designed on top of the answer, not
-   beside it. No chunking code before this.
-2. Page count and classification published.
-3. `zimlint` validated **against the existing 2026-03 ZIM**, where it must independently
-   rediscover the known SCP-2998 / SCP-4558 / SCP-9001 breakage. That is the test that
-   `zimlint` works — it has a known ground truth to reproduce.
-4. **Content-defined chunk boundaries proven stable** (§2.5): enumerate, chunk, inject a
-   synthetic new page, re-chunk — exactly one chunk's membership may change. If more do,
-   the S3 cache is worthless and the boundary function is wrong.
+1. ~~**R0 answered first**~~ — **done: yes, resume works, including after SIGKILL** (§3 R0,
+   `experiments/r0-savestate/`). Chunking builds on it: saveState runs *inside* each chunk.
+2. ~~Page count and classification published~~ — **done: 25,513 pages** (§2.3).
+3. ~~`zimlint` validated against the 2026-03 ZIM~~ — **done, with a substituted ground
+   truth**: that ZIM no longer exists anywhere, so validation uses a deliberately truncated
+   synthetic ZIM, which measures precision as well as recall (§7.1). Real-content
+   validation moves to Phase 1.
+4. ~~**Content-defined chunk boundaries proven stable**~~ — **done**: inserting a page
+   leaves 201 of 202 chunks reusable (exactly one changed); a revision bump invalidates
+   exactly one chunk and moves no chunk identity. Locked in `tests/test_chunk.py`, including
+   that boundaries ignore enumeration order.
+5. **S3 round trip** — code and keying done (`src/scpwiki/chunkstore.py`,
+   `tests/test_chunkstore.py`); the live round trip is **still pending credentials** and is
+   a Phase 2 exit criterion anyway.
 
 ### Phase 1 — 10 pages: prove the mechanism
 
@@ -795,9 +801,27 @@ that killed every previous attempt. For every HTML entry in the ZIM: extract eve
 `href`/`src`, resolve it against the ZIM's own entry paths, and report the share that
 does not resolve, grouped by target host and by source page.
 
-Ground truth available for free: run it on the 2026-03 ZIM and it must independently
-flag SCP-2998, SCP-4558, SCP-9001, SCP-9003 and friends. A reviewer that reproduces
-known bugs can be trusted on unknown ones.
+**Built and validated 2026-12-03** — `experiments/zimlint-validation/`.
+
+The intended ground truth, the 2026-03 ZIM, **no longer exists**: `.hidden/dev/` 404s for
+both the file and the directory, and neither Kiwix catalog lists an SCP entry. The
+substitute is stronger: a ZIM built from the R0 synthetic site with `--pageLimit 21`, so the
+index links 60 pages while only 20 are captured, making *precision* measurable too and not
+just recall. Result: 40 flagged, zero false negatives, zero false positives; the complete
+ZIM stays clean at 363 links checked.
+
+Validating the reviewer before trusting it was not ceremony — the exercise found two bugs
+in it, both in the detection paths: a port in the host comparison hid every escaped link,
+and `_resolve` handed a `zim://` base to `urljoin`, which only resolves schemes it knows, so
+the dangling detector was dead code. A positive-only test would have reported a clean bill
+of health for a ZIM missing two thirds of its pages.
+
+**Behavioural finding:** warc2zim leaves an uncaptured in-scope link **absolute**, rather
+than rewriting it to a dangling relative path. So *escaped* is the primary detector, and it
+is precisely the symptom reported on #402 ("the main meat still links out to the internet");
+*dangling* remains a secondary check.
+
+Real-content validation moves to Phase 1, over a ZIM of 10 real SCP pages with known chains.
 
 Second mode: given `seeds.jsonl`, assert for each seed that offsets 1..N are all
 present, and flag chains that stopped at the depth cap (R2).
