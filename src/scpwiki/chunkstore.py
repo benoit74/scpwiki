@@ -99,21 +99,18 @@ def _safe_namespace(zim_name: str) -> str:
     return zim_name
 
 
-def object_key(zim_name: str, chunk: Chunk, state: str) -> str:
-    """S3 key for one *state* of a chunk, namespaced by ZIM name.
+def object_key(zim_name: str, chunk: Chunk) -> str:
+    """Stable S3 key for a chunk, namespaced by ZIM name.
 
-    The state (a `cache_key`) is part of the path, not just object metadata,
-    because the bucket has object lock enabled: an existing key cannot be
-    overwritten. An earlier scheme keyed only on `chunk_id` and relied on a
-    re-crawl replacing its predecessor, which Wasabi rejects with
-    "AccessDenied ... object protected by object lock" -- leaving the partial
-    copy in place so every later run would fetch and repair it again, forever.
+    The bucket is shared across all runs, so the ZIM name is what keeps one
+    recipe's chunks from colliding with another's.
 
-    Keying on state instead makes each distinct capture its own immutable object:
-    a repaired chunk is a new key, and the stale partial simply ages out under the
-    bucket's retention rule.
+    Keyed on `chunk_id` (membership only), so a re-crawled chunk overwrites its
+    predecessor rather than accumulating a copy per capture state. That needs a
+    *mutable* bucket: an object-locked one refuses the overwrite, and the stale
+    copy then wins forever.
     """
-    return f"{KEY_PREFIX}/{_safe_namespace(zim_name)}/{chunk.chunk_id}/{state}.tar.gz"
+    return f"{KEY_PREFIX}/{_safe_namespace(zim_name)}/{chunk.chunk_id}.tar.gz"
 
 
 def manifest_key(zim_name: str) -> str:
@@ -152,13 +149,6 @@ class ChunkStore:
             f"ChunkStore(zim_name={self.zim_name!r}, bucket=<from credentials>)"
         )
 
-    def _key(self, chunk: Chunk, *, complete: bool) -> str:
-        return object_key(
-            self.zim_name,
-            chunk,
-            cache_key(chunk, self.crawler_version, complete=complete),
-        )
-
     def check(self) -> None:
         """Fail fast on bad credentials, before a long crawl rather than after."""
         try:
@@ -177,11 +167,23 @@ class ChunkStore:
         (so its good pages are kept) and its missing pages repaired, not reused as
         if it were whole. See `fetch_for_repair`.
         """
-        return bool(self._storage.has_object(self._key(chunk, complete=True)))
+        return bool(
+            self._storage.has_object_matching_meta(
+                object_key(self.zim_name, chunk),
+                tag="cache_key",
+                value=cache_key(chunk, self.crawler_version, complete=True),
+            )
+        )
 
     def fetch_for_repair(self, chunk: Chunk) -> bool:
         """True when the bucket holds an incomplete copy worth repairing."""
-        return bool(self._storage.has_object(self._key(chunk, complete=False)))
+        return bool(
+            self._storage.has_object_matching_meta(
+                object_key(self.zim_name, chunk),
+                tag="cache_key",
+                value=cache_key(chunk, self.crawler_version, complete=False),
+            )
+        )
 
     def upload(
         self,
@@ -201,7 +203,7 @@ class ChunkStore:
             raise ValueError(f"no WARCs to upload in {warc_dir}")
 
         complete = not incomplete_pages
-        key = self._key(chunk, complete=complete)
+        key = object_key(self.zim_name, chunk)
         with tempfile.NamedTemporaryFile(suffix=".tar.gz") as bundle:
             with tarfile.open(fileobj=bundle, mode="w:gz") as archive:
                 for warc in warcs:
@@ -241,13 +243,19 @@ class ChunkStore:
         Returns False when the bucket has no matching copy, so the caller crawls
         it. Pass `complete=False` to fetch a partially captured chunk for repair.
         """
-        key = self._key(chunk, complete=complete)
+        key = object_key(self.zim_name, chunk)
         dest_dir.mkdir(parents=True, exist_ok=True)
         with tempfile.NamedTemporaryFile(suffix=".tar.gz") as bundle:
             try:
-                # The key already encodes the state, so a plain download is
-                # exact: no metadata match needed.
-                self._storage.download_fileobj(key, bundle)
+                self._storage.download_matching_fileobj(
+                    key,
+                    bundle,
+                    meta={
+                        "cache_key": cache_key(
+                            chunk, self.crawler_version, complete=complete
+                        )
+                    },
+                )
             except Exception:  # noqa: BLE001 - a miss must fall back to crawling
                 return False
             bundle.flush()

@@ -28,15 +28,26 @@ def build_config(
     """Build the crawl config for one chunk of `seeds`.
 
     `patient` is for the repair pass that re-crawls the handful of pages which
-    outran their load budget: it trades a much larger per-page budget for
-    throughput, which is affordable precisely because it runs over a few pages
-    rather than all of them. Raising these for the main pass instead would spend
-    the time on the ~90% of pages that never needed it.
+    outran their load budget. It differs from the main pass mainly in giving each
+    page the whole browser (one worker) and in not following links at all, rather
+    than in waiting much longer -- the measurements below show waiting longer is
+    not what fixes these pages.
     """
+    # Measured over 20 repair-pass page loads: min 4.1s, median 5.8s, and every
+    # successful load inside 8.6s. The single outlier took 321s, hit the 300s
+    # ceiling and failed anyway -- the retry then succeeded in 8.6s. So a long
+    # timeout buys nothing on this site: when Wikidot stalls, waiting does not
+    # help and retrying does. Fail fast and retry more.
+    #
+    # 60s is ~7x the slowest observed success, and below browsertrix's own 90s
+    # default. behaviorTimeout keeps the crawler default: the previous 60 was
+    # *under* it, which is itself a way to provoke "skipping behaviors for slow
+    # page". postLoadDelay stays 0, being a flat per-page cost (~106h over
+    # 25,513 pages at 15s).
     budget = (
-        {"pageLoadTimeout": 300, "behaviorTimeout": 180, "netIdleWait": 20}
+        {"pageLoadTimeout": 60, "behaviorTimeout": 90, "netIdleWait": 5}
         if patient
-        else {"pageLoadTimeout": 120, "behaviorTimeout": 60}
+        else {"pageLoadTimeout": 60, "behaviorTimeout": 90}
     )
     # A repair pass must fetch exactly the pages it is given. Leaving link
     # following on makes it re-walk the whole offset chain of whatever it is

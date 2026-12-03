@@ -245,28 +245,36 @@ Seeded the bucket with the Phase 2 chunks as they stood — 2 complete, 6 partia
 `target-audience/offset/14` needed **two** repair rounds, so the narrowing loop was not
 decorative. Its chain is complete in the result: offsets 0–14 all present as responses.
 
-### The bucket has object lock, which broke the original key scheme
+### Timeouts: measured, and much smaller than guessed
 
-Every repaired chunk failed to upload:
+Timing every page load in the repair passes:
 
-```
-AccessDenied ... CreateMultipartUpload ... object protected by object lock
-```
+| | |
+|---|---|
+| successful loads (19 of 20) | min **4.1 s**, median **5.8 s**, max **8.6 s** |
+| the one failure | **321.4 s**, hit the 300 s ceiling, failed anyway |
+| that same page, next round | **8.6 s**, clean |
 
-The first scheme keyed on `chunk_id` alone and relied on a re-crawl *replacing* its
-predecessor. Wasabi refuses that, so the partial copy would have stayed in place and every
-later run would have fetched and repaired it again — the cache could never improve, which is
-worse than having no cache at all because it looks like it is working.
+The same page with the same settings took 321 s and failed, then 8.6 s and succeeded. So the
+page is not slow — Wikidot stalls — and **a long timeout buys nothing**: waiting does not
+unstick a stall, retrying does. That one page consumed 596 s of the run where ~70 s would
+have done.
 
-Fixed by moving the capture state into the key:
-`chunk-cache/<zim_name>/<chunk_id>/<cache_key>.tar.gz`. Each distinct capture is then its own
-immutable object, a repaired chunk lands as a new key, and the stale partial ages out under
-the retention rule. Verified against the real bucket: upload succeeds and the chunk then
-reports `reusable=True`.
+Retuned accordingly, for both passes: `pageLoadTimeout` **60 s** (~7× the slowest observed
+success, and below the crawler's own 90 s default), `behaviorTimeout` back to the **90 s**
+default — the earlier 60 was *under* it, which is itself a way to provoke "skipping behaviors
+for slow page" — and `postLoadDelay` left at 0. The repair pass no longer differs by
+patience; it differs by giving a page the whole browser and a scope of exactly itself.
 
-Two consequences for the retention decision (Q7): objects cannot be deleted while locked, so
-storage grows with each distinct capture state of a chunk rather than being replaced; and the
-8 objects written under the old scheme are orphaned and will simply age out.
+### A note on the bucket: it must be mutable
+
+The first bucket had object lock enabled, and every repaired chunk failed to upload with
+`AccessDenied ... object protected by object lock`. Keys are `chunk_id`-based so a re-crawl
+*overwrites* its predecessor; with object lock the overwrite is refused, the partial copy
+stays, and every later run fetches and repairs it again — worse than no cache, because it
+still looks like it is working. A dedicated mutable bucket is being provided for these
+chunks. Worth a `check()`-time probe that the bucket really is writable over an existing
+key, so this fails loudly at startup rather than silently per chunk.
 
 ### Repair passes must not follow links
 
