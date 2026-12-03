@@ -7,3 +7,8 @@ work/
 *.zim
 *.warc
 *.warc.gz
+
+# S3 credentials must never be committed, whatever they are named
+*s3-url*
+*.secret
+secrets/

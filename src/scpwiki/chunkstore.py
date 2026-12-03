@@ -18,6 +18,7 @@ chunks are still good costs 250 HEADs and no payload transfer.
 import hashlib
 import io
 import os
+import re
 import tarfile
 import tempfile
 from dataclasses import dataclass
@@ -25,7 +26,45 @@ from pathlib import Path
 
 from scpwiki.chunk import Chunk
 
-KEY_PREFIX = "chunks"
+# A dedicated top level, because org-kiwix-zimit is shared with other zimit data
+# (browser profiles, optimisation caches), and a retention rule for these chunks
+# should be expressible as a single prefix.
+KEY_PREFIX = "chunk-cache"
+
+# The S3 URL carries the secret access key in its query string, so it is never
+# accepted as a command-line value and never logged. It is read from a file (or
+# this env var) by the code that needs it, so the value does not pass through a
+# shell command, the process list, shell history, or a transcript of the session.
+S3_URL_ENV = "SCPWIKI_S3_URL"
+_SECRET_PARAMS = ("secretAccessKey", "keyId")
+
+
+def redact(text: str) -> str:
+    """Blank out credential values so a URL is safe to log or raise."""
+    for param in _SECRET_PARAMS:
+        text = re.sub(
+            rf"({param}=)[^&\s]*", r"\1<redacted>", text, flags=re.IGNORECASE
+        )
+    return text
+
+
+def read_s3_url(url_file: Path | None = None) -> str:
+    """Resolve the S3 URL from a file or the environment.
+
+    A file is preferred: an env var is readable via /proc for the same user and
+    leaks into `docker inspect` when forwarded with `-e`.
+    """
+    if url_file:
+        url = url_file.read_text().strip()
+        if not url:
+            raise ValueError(f"{url_file} is empty")
+        return url
+    url = os.environ.get(S3_URL_ENV, "").strip()
+    if not url:
+        raise ValueError(
+            f"no S3 URL: pass --s3-url-file, or set {S3_URL_ENV}"
+        )
+    return url
 
 
 def cache_key(chunk: Chunk, crawler_version: str, *, complete: bool = True) -> str:
@@ -50,13 +89,31 @@ def cache_key(chunk: Chunk, crawler_version: str, *, complete: bool = True) -> s
     return digest.hexdigest()[:16]
 
 
-def object_key(site: str, chunk: Chunk) -> str:
-    """Stable S3 key for a chunk.
+def _safe_namespace(zim_name: str) -> str:
+    """Reject anything that would escape or blur the key namespace."""
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", zim_name):
+        raise ValueError(
+            f"unsafe S3 key namespace {zim_name!r}: expected a ZIM name such as "
+            "'scp-wiki_en_all'"
+        )
+    return zim_name
+
+
+def object_key(zim_name: str, chunk: Chunk) -> str:
+    """Stable S3 key for a chunk, namespaced by ZIM name.
+
+    The bucket is shared across all runs, so the ZIM name is what keeps one
+    recipe's chunks from colliding with another's.
 
     Keyed on `chunk_id` (membership only), not on `cache_key`, so a re-crawled
     chunk replaces its predecessor instead of accumulating versions.
     """
-    return f"{KEY_PREFIX}/{site}/{chunk.chunk_id}.tar.gz"
+    return f"{KEY_PREFIX}/{_safe_namespace(zim_name)}/{chunk.chunk_id}.tar.gz"
+
+
+def manifest_key(zim_name: str) -> str:
+    """Where the run manifest lives, so a fresh host can rebuild run state."""
+    return f"{KEY_PREFIX}/{_safe_namespace(zim_name)}/manifest.json"
 
 
 @dataclass
@@ -68,7 +125,7 @@ class ChunkStore:
     """
 
     url: str
-    site: str
+    zim_name: str
     crawler_version: str
 
     def __post_init__(self):
@@ -76,11 +133,30 @@ class ChunkStore:
 
         self._storage = KiwixStorage(self.url)
 
+    @classmethod
+    def from_file(
+        cls, url_file: Path | None, zim_name: str, crawler_version: str
+    ) -> "ChunkStore":
+        """Build a store from a credentials file or the environment."""
+        return cls(read_s3_url(url_file), zim_name, crawler_version)
+
+    def __repr__(self) -> str:
+        # The default dataclass repr would print the URL, and therefore the
+        # secret, into any traceback that happens to include this object.
+        return (
+            f"ChunkStore(zim_name={self.zim_name!r}, bucket=<from credentials>)"
+        )
+
     def check(self) -> None:
         """Fail fast on bad credentials, before a long crawl rather than after."""
-        self._storage.check_credentials(
-            list_buckets=True, bucket=True, write=True, read=True, failsafe=False
-        )
+        try:
+            self._storage.check_credentials(
+                list_buckets=True, bucket=True, write=True, read=True, failsafe=False
+            )
+        except Exception as exc:
+            # Credential errors routinely echo the URL back; re-raise redacted so
+            # the secret cannot reach a log or a session transcript.
+            raise RuntimeError(f"S3 check failed: {redact(str(exc))}") from None
 
     def is_reusable(self, chunk: Chunk) -> bool:
         """True when the bucket holds a **complete**, still-valid copy.
@@ -91,7 +167,7 @@ class ChunkStore:
         """
         return bool(
             self._storage.has_object_matching_meta(
-                object_key(self.site, chunk),
+                object_key(self.zim_name, chunk),
                 tag="cache_key",
                 value=cache_key(chunk, self.crawler_version, complete=True),
             )
@@ -101,7 +177,7 @@ class ChunkStore:
         """True when the bucket holds an incomplete copy worth repairing."""
         return bool(
             self._storage.has_object_matching_meta(
-                object_key(self.site, chunk),
+                object_key(self.zim_name, chunk),
                 tag="cache_key",
                 value=cache_key(chunk, self.crawler_version, complete=False),
             )
@@ -125,7 +201,7 @@ class ChunkStore:
             raise ValueError(f"no WARCs to upload in {warc_dir}")
 
         complete = not incomplete_pages
-        key = object_key(self.site, chunk)
+        key = object_key(self.zim_name, chunk)
         with tempfile.NamedTemporaryFile(suffix=".tar.gz") as bundle:
             with tarfile.open(fileobj=bundle, mode="w:gz") as archive:
                 for warc in warcs:
@@ -165,7 +241,7 @@ class ChunkStore:
         Returns False when the bucket has no matching copy, so the caller crawls
         it. Pass `complete=False` to fetch a partially captured chunk for repair.
         """
-        key = object_key(self.site, chunk)
+        key = object_key(self.zim_name, chunk)
         dest_dir.mkdir(parents=True, exist_ok=True)
         with tempfile.NamedTemporaryFile(suffix=".tar.gz") as bundle:
             try:

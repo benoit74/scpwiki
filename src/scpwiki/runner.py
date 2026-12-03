@@ -24,6 +24,7 @@ from pathlib import Path
 import yaml
 
 from scpwiki.chunk import Chunk, chunk_seeds
+from scpwiki.chunkstore import ChunkStore
 from scpwiki.crawlconfig import build_config
 from scpwiki.profile import PROFILES, Profile
 
@@ -64,6 +65,65 @@ def find_incomplete_pages(logs: set[Path]) -> set[str]:
                 except (ValueError, KeyError, TypeError):
                     pages.add("<unparsed>")
     return pages
+
+
+def chunk_archive_dir(work: Path, chunk: Chunk) -> Path:
+    """Where a chunk's WARCs live: one archive directory per chunk."""
+    return work / "collections" / f"chunk-{chunk.chunk_id}" / "archive"
+
+
+def read_restored_record(work: Path, chunk: Chunk) -> dict:
+    """The record that travelled with a chunk in its bundle, if any.
+
+    A run resuming on a fresh host has no local manifest, so this is how it learns
+    which pages a stored partial chunk still needs. Without it the restore path
+    would fetch the partial WARCs and then re-crawl the whole chunk anyway, which
+    is the waste the repair design exists to avoid.
+    """
+    path = chunk_archive_dir(work, chunk).parent / "chunk.json"
+    if not path.is_file():
+        return {}
+    try:
+        return json.loads(path.read_text())
+    except ValueError:
+        return {}
+
+
+def load_manifest(work: Path) -> dict:
+    path = work / MANIFEST
+    return json.loads(path.read_text()) if path.exists() else {"chunks": {}}
+
+
+def save_manifest(work: Path, manifest: dict) -> None:
+    (work / MANIFEST).write_text(json.dumps(manifest, indent=1))
+
+
+def publish_chunk(
+    store: "ChunkStore | None", chunk: Chunk, work: Path, record: dict
+) -> None:
+    """Store a finished chunk, marking whether its capture was complete.
+
+    Partial chunks are stored too, deliberately: their good pages are worth
+    keeping, and the completeness flag in the object's metadata is what stops a
+    later run reusing one as if it were whole.
+    """
+    if store is None:
+        return
+    archive = chunk_archive_dir(work, chunk)
+    if not archive.is_dir():
+        return
+    try:
+        key = store.upload(
+            chunk,
+            archive,
+            json.dumps(record, indent=1).encode(),
+            incomplete_pages=record.get("incomplete_pages") or None,
+        )
+    except Exception as exc:  # noqa: BLE001 - a bucket problem must not lose a crawl
+        print(f"    ! upload failed ({exc}); chunk kept locally", flush=True)
+        return
+    state = "complete" if not record.get("incomplete_pages") else "partial"
+    print(f"    uploaded {state} chunk -> {key}", flush=True)
 
 
 def _run_pass(
@@ -186,7 +246,24 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--target", type=int, default=20, help="pages per chunk")
     parser.add_argument("--workers", type=int, default=2)
     parser.add_argument("--image", default="local-zimit-proc:latest")
+    parser.add_argument(
+        "--crawler-version",
+        default="1.15.4",
+        help="folded into the cache key, since a crawler upgrade can change "
+        "what a capture looks like",
+    )
     parser.add_argument("--retries", type=int, default=2)
+    parser.add_argument(
+        "--s3-url-file",
+        type=Path,
+        help="file holding the kiwixstorage S3 URL. Never passed as a value: the "
+        "URL carries the secret key in its query string",
+    )
+    parser.add_argument(
+        "--no-s3",
+        action="store_true",
+        help="ignore the chunk cache even if credentials are available",
+    )
     parser.add_argument(
         "--repair-rounds",
         type=int,
@@ -231,6 +308,18 @@ def main(argv: list[str] | None = None) -> int:
     chunks = chunk_seeds(selected, args.target)
     args.work.mkdir(parents=True, exist_ok=True)
     manifest = load_manifest(args.work)
+
+    store: ChunkStore | None = None
+    if not args.no_s3:
+        try:
+            store = ChunkStore.from_file(
+                args.s3_url_file, profile.zim_name, args.crawler_version
+            )
+            store.check()
+            print(f"chunk cache: {store}")
+        except Exception as exc:  # noqa: BLE001 - run locally if the bucket is out
+            print(f"chunk cache unavailable ({exc}); running without it")
+            store = None
     print(f"{len(selected)} pages -> {len(chunks)} chunks (target {args.target})")
 
     for index, chunk in enumerate(chunks, 1):
@@ -242,10 +331,52 @@ def main(argv: list[str] | None = None) -> int:
 
         # An `incomplete` chunk has good captures for most of its pages; only the
         # recorded partial ones need another go.
-        resume_pages: list[str] | None = None
-        if (
+        # A complete copy in the bucket means this chunk never has to be crawled
+        # again -- the point of the cache (docs/design.md §2.5).
+        from_cache_repair: list[str] | None = None
+        if store is not None and record.get("status") != "done":
+            archive = chunk_archive_dir(chunk=chunk, work=args.work)
+            if store.is_reusable(chunk) and store.download(chunk, archive.parent):
+                manifest["chunks"][chunk.chunk_id] = {
+                    **asdict(chunk), "status": "done", "exit_code": 0,
+                    "attempts": record.get("attempts", 0), "seconds": 0.0,
+                    "repair_rounds": 0, "repaired_pages": [],
+                    "incomplete_pages": [], "from_cache": True,
+                }
+                save_manifest(args.work, manifest)
+                print(f"[{index}/{len(chunks)}] {chunk.chunk_id} "
+                      f"restored from cache, not crawled")
+                continue
+            if store.fetch_for_repair(chunk) and store.download(
+                chunk, archive.parent, complete=False
+            ):
+                # fetch_for_repair matched the incomplete cache key, so the copy
+                # is known partial. Take the page list as authoritative and do not
+                # consult the bundle's `status` field, which can be stale: it is
+                # whatever the producing run happened to write.
+                restored = read_restored_record(args.work, chunk)
+                cached_pending = [
+                    page
+                    for page in restored.get("incomplete_pages") or []
+                    if isinstance(page, str)
+                ]
+                record = {**restored, **record} if restored else record
+                manifest["chunks"].setdefault(chunk.chunk_id, record)
+                if cached_pending:
+                    from_cache_repair = sorted(set(cached_pending))
+                    print(f"[{index}/{len(chunks)}] {chunk.chunk_id} partial copy "
+                          f"fetched; repairing {len(from_cache_repair)} page(s), "
+                          f"keeping {chunk.size - len(from_cache_repair)} capture(s)")
+                else:
+                    # Partial but we do not know which pages: a full re-crawl is
+                    # the only safe option.
+                    print(f"[{index}/{len(chunks)}] {chunk.chunk_id} partial copy "
+                          f"fetched but no page list; re-crawling in full")
+
+        resume_pages: list[str] | None = from_cache_repair
+        if resume_pages is None and (
             record.get("status") == "incomplete"
-            and unchanged
+            and record.get("content_key") == chunk.content_key
             and record.get("incomplete_pages")
         ):
             resume_pages = list(record["incomplete_pages"])
@@ -256,9 +387,16 @@ def main(argv: list[str] | None = None) -> int:
         attempts = record.get("attempts", 0)
         while attempts <= args.retries:
             attempts += 1
+            # Say what this attempt will actually crawl, not the chunk's size:
+            # a repair pass touches a handful of pages, and a log line claiming
+            # "23 pages" when one is being fetched is how time gets wasted.
+            scope = (
+                f"repair {len(resume_pages)} page(s)" if resume_pages
+                else f"{chunk.size} pages"
+            )
             print(
                 f"[{index}/{len(chunks)}] {chunk.chunk_id} "
-                f"({chunk.size} pages) attempt {attempts}",
+                f"({scope}) attempt {attempts}",
                 flush=True,
             )
             outcome = crawl_chunk(
@@ -296,6 +434,8 @@ def main(argv: list[str] | None = None) -> int:
                 detail += f", {len(outcome['incomplete_pages'])} still partial"
             print(f"    exit {outcome['exit_code']} in {outcome['seconds']:.0f}s "
                   f"-> {status}{detail}")
+            if status in ("done", "incomplete"):
+                publish_chunk(store, chunk, args.work, manifest["chunks"][chunk.chunk_id])
             if status == "done":
                 break
 

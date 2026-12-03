@@ -9,6 +9,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
+import pytest  # noqa: E402
+
 from scpwiki.chunk import Chunk  # noqa: E402
 from scpwiki.chunkstore import cache_key, object_key  # noqa: E402
 
@@ -20,12 +22,12 @@ CRAWLER = "1.15.4"
 def test_object_key_is_keyed_on_identity_not_validity():
     """A re-crawled chunk must replace its predecessor, not pile up versions."""
     moved = Chunk(CHUNK.chunk_id, "a-different-content-key", CHUNK.urls)
-    assert object_key("en", CHUNK) == object_key("en", moved)
-    assert object_key("en", CHUNK) == "chunks/en/aaaa1111bbbb2222.tar.gz"
+    assert object_key("scp-wiki_en_all", CHUNK) == object_key("scp-wiki_en_all", moved)
+    assert object_key("scp-wiki_en_all", CHUNK) == "chunk-cache/scp-wiki_en_all/aaaa1111bbbb2222.tar.gz"
 
 
 def test_sites_do_not_collide():
-    assert object_key("en", CHUNK) != object_key("fr", CHUNK)
+    assert object_key("scp-wiki_en_all", CHUNK) != object_key("scp-wiki_fr_all", CHUNK)
 
 
 def test_revision_change_invalidates_the_cache():
@@ -56,3 +58,64 @@ def test_partial_capture_must_not_satisfy_the_cache():
 
 def test_complete_is_the_default_so_callers_cannot_reuse_a_partial_by_accident():
     assert cache_key(CHUNK, CRAWLER) == cache_key(CHUNK, CRAWLER, complete=True)
+
+
+def test_redact_blanks_credentials_so_errors_are_safe_to_log():
+    from scpwiki.chunkstore import redact
+
+    url = (
+        "https://s3.us-west-1.wasabisys.com/"
+        "?keyId=AKIAEXAMPLE1234567&secretAccessKey=sup3rs3cret&bucketName=org-kiwix-zimit"
+    )
+    safe = redact(f"failed to connect to {url}")
+    assert "sup3rs3cret" not in safe
+    assert "AKIAEXAMPLE1234567" not in safe
+    # The non-secret parts stay, so the message is still diagnosable.
+    assert "bucketName=org-kiwix-zimit" in safe
+    assert "s3.us-west-1.wasabisys.com" in safe
+
+
+def test_read_s3_url_prefers_a_file_and_rejects_an_empty_one(tmp_path, monkeypatch):
+    from scpwiki.chunkstore import S3_URL_ENV, read_s3_url
+
+    monkeypatch.setenv(S3_URL_ENV, "https://env.example/?secretAccessKey=fromenv")
+    path = tmp_path / "s3-url"
+    path.write_text("https://file.example/?secretAccessKey=fromfile\n")
+    assert read_s3_url(path).endswith("fromfile")
+    assert read_s3_url(None).endswith("fromenv")
+
+    empty = tmp_path / "empty"
+    empty.write_text("  \n")
+    with pytest.raises(ValueError):
+        read_s3_url(empty)
+
+    monkeypatch.delenv(S3_URL_ENV)
+    with pytest.raises(ValueError):
+        read_s3_url(None)
+
+
+def test_repr_does_not_leak_the_url():
+    from scpwiki.chunkstore import ChunkStore
+
+    store = ChunkStore.__new__(ChunkStore)
+    object.__setattr__(store, "url", "https://x/?secretAccessKey=nope")
+    object.__setattr__(store, "zim_name", "scp-wiki_en_all")
+    object.__setattr__(store, "crawler_version", "1.15.4")
+    assert "nope" not in repr(store)
+
+
+def test_key_namespace_rejects_values_that_would_escape_the_prefix():
+    """The bucket is shared across every run, so the namespace must be tight."""
+    from scpwiki.chunkstore import object_key
+
+    for bad in ("../other", "a/b", "", ".hidden", "with space"):
+        with pytest.raises(ValueError):
+            object_key(bad, CHUNK)
+
+
+def test_manifest_shares_the_chunk_namespace():
+    from scpwiki.chunkstore import manifest_key
+
+    assert manifest_key("scp-wiki_en_all") == (
+        "chunk-cache/scp-wiki_en_all/manifest.json"
+    )

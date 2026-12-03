@@ -129,3 +129,34 @@ def test_resume_reports_pages_that_stay_partial(monkeypatch, tmp_path):
     )
     assert len(calls) == 1
     assert outcome["incomplete_pages"] == stubborn
+
+
+def test_restored_partial_chunk_repairs_only_its_recorded_pages(tmp_path):
+    """A fresh host has no manifest, so the bundle's own record must be read.
+
+    Otherwise the restore path fetches the partial WARCs and then re-crawls the
+    whole chunk anyway.
+    """
+    import json
+
+    from scpwiki.runner import chunk_archive_dir, read_restored_record
+
+    archive = chunk_archive_dir(tmp_path, CHUNK)
+    archive.mkdir(parents=True)
+    (archive.parent / "chunk.json").write_text(
+        json.dumps({"status": "incomplete", "content_key": CHUNK.content_key,
+                    "incomplete_pages": sorted(SLOW)})
+    )
+    restored = read_restored_record(tmp_path, CHUNK)
+    assert restored["incomplete_pages"] == sorted(SLOW)
+    assert restored["content_key"] == CHUNK.content_key
+
+
+def test_read_restored_record_tolerates_a_missing_or_corrupt_bundle(tmp_path):
+    from scpwiki.runner import chunk_archive_dir, read_restored_record
+
+    assert read_restored_record(tmp_path, CHUNK) == {}
+    archive = chunk_archive_dir(tmp_path, CHUNK)
+    archive.mkdir(parents=True)
+    (archive.parent / "chunk.json").write_text("{not json")
+    assert read_restored_record(tmp_path, CHUNK) == {}

@@ -60,6 +60,10 @@ COMMON_EXCLUDES = [
 @dataclass(frozen=True)
 class Profile:
     name: str
+    # The ZIM name, e.g. "scp-wiki_en_all". Doubles as the S3 key namespace: the
+    # bucket is shared across every zimit run, so a generic prefix like
+    # "chunks/en/" would collide with unrelated recipes.
+    zim_name: str
     canonical_host: str
     # Hosts serving the same wiki. scpwiki.com answers 200 directly rather than
     # redirecting, and scp-4558's own offset link points at http://www.scp-wiki.net,
@@ -98,6 +102,7 @@ class Profile:
 
 EN = Profile(
     name="en",
+    zim_name="scp-wiki_en_all",
     canonical_host="scp-wiki.wikidot.com",
     # scp-wiki.net (apex, no www) does not resolve, so it is deliberately absent.
     alias_hosts=("scpwiki.com", "www.scpwiki.com", "www.scp-wiki.net"),
