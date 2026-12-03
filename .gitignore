@@ -3,6 +3,9 @@ __pycache__/
 .venv/
 .hatch/
 data/
+# but keep the sampled slug lists: small, and they make a phase reproducible
+# even as Crom's index moves on
+!data/phase*-slugs.txt
 work/
 *.zim
 *.warc
