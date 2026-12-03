@@ -30,7 +30,20 @@ from urllib.parse import urldefrag, urljoin, urlsplit
 
 # Attributes that carry a URL we care about for reader-visible navigation.
 URL_ATTRS = {"href", "src"}
+# warc2zim stores an entry at "-/<host>/<path>" inside the content namespace, so
+# the host is the *second* path segment, not the first. Forgetting this silently
+# broke the chain checker's host filter and mislabelled every dangling target.
+NAMESPACE_PREFIX = "-/"
 IGNORED_SCHEMES = ("mailto:", "javascript:", "data:", "tel:", "blob:", "#", "about:")
+
+
+def strip_namespace(path: str) -> str:
+    return path[len(NAMESPACE_PREFIX):] if path.startswith(NAMESPACE_PREFIX) else path
+
+
+def zim_path_for(host: str, path: str) -> str:
+    """The ZIM path warc2zim would store `host` + `path` at."""
+    return f"{NAMESPACE_PREFIX}{host}{path or '/'}"
 
 
 class LinkExtractor(HTMLParser):
@@ -51,16 +64,35 @@ class LinkExtractor(HTMLParser):
 
 @dataclass
 class Report:
+    """Findings, split by whether the target is actually in this ZIM.
+
+    A ZIM of a page *subset* legitimately links to pages it does not contain, so a
+    raw "absolute link to an in-scope host" count says nothing on its own. Only two
+    of these three buckets are defects.
+    """
+
     entries: int = 0
     html_entries: int = 0
     links_checked: int = 0
-    escaped: dict[str, list[str]] = field(default_factory=lambda: collections.defaultdict(list))
+    # Target entry exists, yet the link still points outward: always a bug.
+    escaped_present: dict[str, list[str]] = field(default_factory=lambda: collections.defaultdict(list))
+    # Target is on an alias host and the same path exists under the canonical
+    # host: the R4 alias-host bug.
+    escaped_alias: dict[str, list[str]] = field(default_factory=lambda: collections.defaultdict(list))
+    # Target genuinely absent: expected for a subset, a defect for a full branch -
+    # so examples are kept, not just counts, but capped per host since on a full
+    # branch this bucket can be enormous.
+    escaped_absent: dict[str, list[str]] = field(default_factory=lambda: collections.defaultdict(list))
+    escaped_absent_counts: collections.Counter = field(default_factory=collections.Counter)
+    absent_example_cap: int = 2000
     dangling: dict[str, list[str]] = field(default_factory=lambda: collections.defaultdict(list))
     outbound: collections.Counter = field(default_factory=collections.Counter)
 
     @property
-    def escaped_count(self) -> int:
-        return sum(len(v) for v in self.escaped.values())
+    def defects(self) -> int:
+        return sum(len(v) for v in self.escaped_present.values()) + sum(
+            len(v) for v in self.escaped_alias.values()
+        )
 
     @property
     def dangling_count(self) -> int:
@@ -86,7 +118,7 @@ def _resolve(source_path: str, link: str) -> str | None:
     return normpath(split.path.lstrip("/"))
 
 
-def scan(zim_path: Path, in_scope: list[str]) -> Report:
+def scan(zim_path: Path, in_scope: list[str], canonical: str | None = None) -> Report:
     from libzim.reader import Archive  # imported late: optional at module import
 
     archive = Archive(str(zim_path))
@@ -127,17 +159,25 @@ def scan(zim_path: Path, in_scope: list[str]) -> Report:
                 # would file "scp-wiki.wikidot.com:443" as a foreign host and miss
                 # the very links we are hunting for.
                 host = split.hostname or ""
-                if any(host == s or host.endswith("." + s) for s in scoped):
-                    # In-scope yet still absolute: it escaped the archive.
-                    report.escaped[host].append(f"{path} -> {link}")
-                else:
+                if not any(host == s or host.endswith("." + s) for s in scoped):
                     report.outbound[host] += 1
+                    continue
+                where = f"{path} -> {link}"
+                if zim_path_for(host, split.path) in known:
+                    report.escaped_present[host].append(where)
+                elif canonical and zim_path_for(canonical, split.path) in known:
+                    report.escaped_alias[host].append(where)
+                else:
+                    report.escaped_absent_counts[host] += 1
+                    if len(report.escaped_absent[host]) < report.absent_example_cap:
+                        report.escaped_absent[host].append(where)
                 continue
             if split.scheme:
                 continue
             resolved = _resolve(path, link)
             if resolved is not None and resolved not in known:
-                report.dangling[resolved.split("/")[0]].append(f"{path} -> {link}")
+                group = strip_namespace(resolved).split("/")[0] or "(root)"
+                report.dangling[group].append(f"{path} -> {link}")
     return report
 
 
@@ -151,11 +191,12 @@ def check_offset_chains(zim_path: Path, hosts: list[str]) -> dict[str, list[int]
 
     archive = Archive(str(zim_path))
     chains: dict[str, list[int]] = collections.defaultdict(list)
-    pattern = re.compile(r"^(?P<base>.+)/offset/(?P<n>\d+)$")
+    pattern = re.compile(r"^(?P<base>.+)/offset/(?P<n>\d+)/?$")
     for index in range(archive.all_entry_count):
         entry = archive.get_entry_by_id(index)
-        match = pattern.match(entry.path)
-        if match and any(entry.path.startswith(h) for h in hosts):
+        bare = strip_namespace(entry.path)
+        match = pattern.match(bare)
+        if match and any(bare.startswith(h) for h in hosts):
             chains[match.group("base")].append(int(match.group("n")))
     return {base: sorted(ns) for base, ns in chains.items()}
 
@@ -175,19 +216,35 @@ def main(argv: list[str] | None = None) -> int:
         "--max-examples", type=int, default=5, help="examples printed per host"
     )
     parser.add_argument(
+        "--canonical",
+        help="canonical host; alias-host links whose path exists under it are "
+        "reported as the R4 defect rather than as missing pages",
+    )
+    parser.add_argument(
         "--check-chains",
         action="store_true",
         help="also report /offset/N chain gaps",
     )
     args = parser.parse_args(argv)
 
-    report = scan(args.zim, args.in_scope)
+    report = scan(args.zim, args.in_scope, args.canonical)
     print(f"{args.zim.name}: {report.entries} entries, {report.html_entries} HTML, "
           f"{report.links_checked} links checked")
-    print(f"  escaped (in-scope but still absolute): {report.escaped_count}")
-    print(f"  dangling (relative, no such entry):    {report.dangling_count}")
+    print(f"  DEFECTS: {report.defects}")
+    print(f"    target present in ZIM yet link points out: "
+          f"{sum(len(v) for v in report.escaped_present.values())}")
+    print(f"    alias host, same path present canonically:  "
+          f"{sum(len(v) for v in report.escaped_alias.values())}")
+    print(f"  dangling (relative, no such entry): {report.dangling_count}")
+    absent = sum(report.escaped_absent_counts.values())
+    print(f"  links to in-scope pages absent from this ZIM: {absent} "
+          f"(expected for a page subset, a defect for a full branch)")
 
-    for label, group in (("ESCAPED", report.escaped), ("DANGLING", report.dangling)):
+    for label, group in (
+        ("DEFECT present", report.escaped_present),
+        ("DEFECT alias", report.escaped_alias),
+        ("DANGLING", report.dangling),
+    ):
         for host, examples in sorted(group.items(), key=lambda kv: -len(kv[1])):
             print(f"\n  {label} {host}: {len(examples)}")
             for example in examples[: args.max_examples]:
@@ -195,9 +252,15 @@ def main(argv: list[str] | None = None) -> int:
             if len(examples) > args.max_examples:
                 print(f"    … and {len(examples) - args.max_examples} more")
 
+    if report.escaped_absent_counts:
+        top = ", ".join(
+            f"{h}:{n}" for h, n in report.escaped_absent_counts.most_common(5)
+        )
+        print(f"\n  absent targets by host: {top}")
     if report.outbound:
         top = ", ".join(f"{h}:{n}" for h, n in report.outbound.most_common(5))
-        print(f"\n  outbound to out-of-scope hosts (expected): {sum(report.outbound.values())} ({top})")
+        print(f"  outbound to out-of-scope hosts (expected): "
+              f"{sum(report.outbound.values())} ({top})")
 
     if args.check_chains:
         chains = check_offset_chains(args.zim, args.in_scope or [""])
@@ -216,7 +279,10 @@ def main(argv: list[str] | None = None) -> int:
                     "entries": report.entries,
                     "html_entries": report.html_entries,
                     "links_checked": report.links_checked,
-                    "escaped": dict(report.escaped),
+                    "escaped_present": dict(report.escaped_present),
+                    "escaped_alias": dict(report.escaped_alias),
+                    "escaped_absent": dict(report.escaped_absent),
+                    "escaped_absent_counts": dict(report.escaped_absent_counts),
                     "dangling": dict(report.dangling),
                     "outbound": dict(report.outbound),
                 },
@@ -225,7 +291,7 @@ def main(argv: list[str] | None = None) -> int:
         )
         print(f"\nwrote {args.json}")
 
-    return 1 if (report.escaped_count or report.dangling_count) else 0
+    return 1 if (report.defects or report.dangling_count) else 0
 
 
 if __name__ == "__main__":

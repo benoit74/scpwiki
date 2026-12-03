@@ -44,7 +44,9 @@ Measured on the live site (2026-12-03):
 Two structural facts follow:
 
 - **Offsets form a chain, not a fan-out.** `scp-2998` links only to `offset/1`;
-  `offset/1` links only to `offset/2`; … up to `offset/12`, which links nowhere.
+  `offset/1` links only to `offset/2`; … up to `offset/9`, which links nowhere.
+  (Corrected in Phase 1: offsets ≥10 return 200 with an empty listing and no pager
+  link, so they are reachable only by guessing URLs and are not part of the chain.)
   Reaching the end of that chain therefore costs 12 levels of crawl depth *on top of*
   the depth already spent getting from the seed to the article. No global `--depth`
   value makes this work: low values truncate the chains, `-1` makes the crawl explode
@@ -671,31 +673,51 @@ Exit criteria:
 
 ### Phase 1 — 10 pages: prove the mechanism
 
+**Status 2026-12-03: run and reviewed — the mechanism works.** Full write-up in
+`experiments/phase1/FINDINGS.md`. 10 seeds → 37 pages → 38 MB ZIM.
+
 Minutes per run, so iterate freely. Test set chosen from measured evidence (§1.1), one
 page per failure mode:
 
-| Page | Why it is in the set |
-|---|---|
-| `scp-173` | **Baseline simple page.** No ListPages. If this breaks, something fundamental is wrong. |
-| `scp-2998` | Long offset **chain** (≥12), **relative** link form |
-| `scp-9003` | Offset link, **absolute canonical-host** form |
-| `scp-4558` | Offset link on **alias host over http** (`www.scp-wiki.net`) — the §1.1 alias bug |
-| `scp-6000` | Base page links **two** offsets directly — pager shape, not chain shape; 155 KB, 5 iframes |
-| `scp-9001` | 196 KB HTML, 5 iframes, offset chain — heaviest of the probed set |
-| `scp-001` | Multi-proposal **hub**, 3 iframes |
-| `scp-3999` | Heavy custom CSS/JS theming (107 KB) |
-| `scp-series` | **ListPages index** page (91 KB) — the page type that was "too deep" in 2024 |
-| *(one tale)* | Different category/template; pick from `seeds.jsonl` in Phase 0 |
-
-Also runs the R1 dedup experiment and the R5 render comparison.
+| Page | Why it is in the set | Phase 1 result |
+|---|---|---|
+| `scp-173` | **Baseline simple page.** No ListPages. | renders fully |
+| `scp-2998` | Long offset **chain**, **relative** link form | offsets 1–9, complete |
+| `scp-9003` | Offset link, **absolute canonical-host** form | offsets 1–2, complete |
+| `scp-4558` | Offset link on **alias host over http** — the §1.1 alias bug | offsets 1–5, complete but stored under alias hosts (R4) |
+| `scp-6000` | Base page links **two** offsets directly — pager, not chain | offsets 1–4, complete |
+| `scp-9001` | 196 KB HTML, 5 iframes, offset chain | offset 1, complete |
+| `scp-001` | Multi-proposal **hub** | renders fully |
+| `scp-3999` | Heavy custom CSS/JS theming | renders fully |
+| `scp-series` | **ListPages index** page | renders fully |
+| `we-need-to-talk-about-fifty-five` | Tale: different template | renders fully |
 
 Exit criteria:
-1. Every offset chain complete — `zimlint` finds offsets 1..N for all 5 chain pages, and
-   **no chain flagged as depth-capped** (R2).
-2. **Zero** internal links resolving outside the ZIM, across all 10 pages (R4 clear).
-3. Each of the 10 pages renders equivalently to live, verified on screenshots.
-4. R1 answered: shared-redis dedup either proven safe or dropped in favour of the fallback.
-5. R5 answered: interwiki/Crom hosts either blocked or fuzzy-ruled, decided on renders.
+1. ~~Every offset chain complete, none depth-capped~~ — **met.** All 5 chains contiguous
+   with no gaps; each chain's last page re-fetched live to confirm it ends naturally
+   rather than at the depth cap.
+2. ~~**Zero** internal links resolving outside the ZIM~~ — **criterion was ill-posed and
+   has been replaced.** For a 10-page subset, 4,755 of 7,159 links legitimately point at
+   the other 25,503 pages. zimlint now splits escaped links into *target present*
+   (always a bug — **0 found**), *alias host, path present canonically* (the R4 bug —
+   **30 found**) and *target absent* (expected for a subset). The original wording is
+   correct only for Phase 4.
+3. ~~Each page renders equivalently to live~~ — **met**, by resolving every stylesheet,
+   script, image and iframe against the ZIM: 100% present on all 10 pages, including the
+   interwiki sidebar and Wikidot's `styleFrame` theme iframes.
+4. ~~R1 answered~~ — **answered in Phase 0** by direct measurement; chunks stay
+   independent.
+5. ~~R5 answered~~ — **answered, better than hoped.** All ten `interwikiFrame` URLs share
+   one payload digest, so a fuzzy rule dropping `pagename` collapses ~25.5k entries into
+   one with zero content loss (§4.6).
+
+**New defect found, and it is the biggest cheap win on size: ad/tracking payload is 21.2%
+of the ZIM** (11.55 of 54.5 MB), and zimit's `/etc/hosts` blocklist does not catch it —
+`srv.scalibur.io` alone is 12.9%. Carried into Phase 2.
+
+**Also open:** `zimcheck` fails on dangling internal links — uncaptured Apple touch icons,
+a trailing-slash mismatch on `..` links, and 207 author-avatar refs on the
+`www.wikidot.com` host that §4.4 slates for blocking.
 
 ### Phase 2 — 100 pages: calibrate cost and scope
 

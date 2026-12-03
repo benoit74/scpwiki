@@ -1,0 +1,86 @@
+"""Site profiles: everything branch-specific, kept out of the crawler logic.
+
+The chunked crawl mechanism itself is generic (docs/design.md §2.4); all the SCP
+knowledge lives here, so the FR and CN branches are new entries rather than new
+code.
+"""
+
+from dataclasses import dataclass, field
+
+# Offset pages are the one thing enumeration cannot see (confirmed: zero of the
+# 25,513 enumerated EN URLs contain "/offset/"), so they are the *only* thing link
+# following is allowed to discover. Because this regex matches nothing else, a high
+# `depth` is spent exclusively walking offset chains and can never fan out across
+# the wiki -- which is what made every previous depth setting either truncate the
+# chains or explode.
+OFFSET_PATH = r"/[^/]+/offset/[1-9][0-9]*/?$"
+
+COMMON_EXCLUDES = [
+    r"/offset/0/?$",          # identical to the base page
+    # Anchored on the right: a bare "/forum" would also swallow legitimate pages
+    # such as /forum-guide. Wikidot's own forum URLs are /forum/t-123/... and
+    # /forum:start.
+    r"/forum(/|:|$)",         # JS-paginated and enormous; its own ZIM (Q5)
+    r"/(system|auth|admin|random|search):",
+    r"/(printer--friendly|norender|code|source|tags|edit)(/|$)",
+]
+
+
+@dataclass(frozen=True)
+class Profile:
+    name: str
+    canonical_host: str
+    # Hosts serving the same wiki. scpwiki.com answers 200 directly rather than
+    # redirecting, and scp-4558's own offset link points at http://www.scp-wiki.net,
+    # which is why a canonical-host-only scope dropped those chains.
+    alias_hosts: tuple[str, ...]
+    zim_lang: str
+    title: str
+    description: str
+    favicon: str
+    excludes: list[str] = field(default_factory=lambda: list(COMMON_EXCLUDES))
+
+    @property
+    def all_hosts(self) -> tuple[str, ...]:
+        return (self.canonical_host, *self.alias_hosts)
+
+    def host_alternation(self) -> str:
+        return "|".join(host.replace(".", r"\.") for host in self.all_hosts)
+
+    def offset_include(self) -> str:
+        return rf"^https?://({self.host_alternation()}){OFFSET_PATH}"
+
+    def seed_url(self, slug: str) -> str:
+        return f"https://{self.canonical_host}/{slug}"
+
+
+EN = Profile(
+    name="en",
+    canonical_host="scp-wiki.wikidot.com",
+    # scp-wiki.net (apex, no www) does not resolve, so it is deliberately absent.
+    alias_hosts=("scpwiki.com", "www.scpwiki.com", "www.scp-wiki.net"),
+    zim_lang="eng",
+    title="SCP Foundation",
+    description=(
+        "A collaborative creative writing project about the fictional SCP Foundation"
+    ),
+    favicon="https://scp-wiki.wikidot.com/local--favicon/favicon.gif",
+)
+
+PROFILES = {profile.name: profile for profile in (EN,)}
+
+# Phase 1 test set: one page per failure mode measured on the live site, plus a
+# plain article as a control and a tale for template coverage. See
+# docs/design.md §5 Phase 1.
+PHASE1_SLUGS = [
+    "scp-173",                            # control: no ListPages at all
+    "scp-2998",                           # long offset chain, relative link form
+    "scp-9003",                           # offset link, absolute canonical host
+    "scp-4558",                           # offset link on alias host over http
+    "scp-6000",                           # two offsets linked from the base page
+    "scp-9001",                           # 196 KB, 5 iframes, offset chain
+    "scp-001",                            # multi-proposal hub
+    "scp-3999",                           # heavy custom CSS/JS theming
+    "scp-series",                         # ListPages index page
+    "we-need-to-talk-about-fifty-five",   # tale: different template
+]

@@ -63,14 +63,16 @@ present = {
 report = json.load(open(f"{work}/trunc.json"))
 flagged = {
     int(m.group(1))
-    for group in (report["escaped"], report["dangling"])
+    for group in (report["escaped_absent"], report["escaped_present"],
+                  report["escaped_alias"], report["dangling"])
     for examples in group.values()
     for e in examples
     if (m := re.search(r"page-(\d{3})\.html", e.split("->")[-1]))
 }
 expected = set(range(1, 61)) - present
 full = json.load(open(f"{work}/full.json"))
-clean = not (full["escaped"] or full["dangling"])
+clean = not (full["escaped_absent"] or full["escaped_present"]
+             or full["escaped_alias"] or full["dangling"])
 print(f"complete ZIM clean:  {clean}")
 print(f"false negatives:     {sorted(expected - flagged) or 'none'}")
 print(f"false positives:     {sorted(flagged & present) or 'none'}")
