@@ -51,6 +51,11 @@ def build_config(
         "saveStateInterval": 60,
         "generateCDX": True,
         "logging": "stats",
+        # Ads were 21.2% of the Phase 1 ZIM's bytes and zimit's /etc/hosts
+        # blocklist did not catch them, so block explicitly as well as via
+        # blockAds (Stephen Black's list), which costs nothing extra.
+        "blockRules": profile.block_rules(),
+        "blockAds": True,
     }
 
 

@@ -15,6 +15,37 @@ from dataclasses import dataclass, field
 # chains or explode.
 OFFSET_PATH = r"/[^/]+/offset/[1-9][0-9]*/?$"
 
+# Ad, consent and tracking hosts measured in the Phase 1 ZIM, where they were
+# 21.2% of all bytes (srv.scalibur.io alone 12.9%). zimit's image already appends
+# hosts.anudeep.me's adservers list to /etc/hosts, and that ran -- none of these
+# are on it, so they need blocking explicitly. The nitropay entries were already
+# named on zim-requests#402 in 2022 and still get through.
+#
+# Deliberately NOT here: d3g0gp89917ko0.cloudfront.net, which serves Wikidot's own
+# common--theme CSS and only looks like a CDN tracker.
+BLOCK_HOSTS = [
+    "scalibur.io",
+    "confiant-integrations.net",
+    "geoedge.be",
+    "nitropay.com",
+    "nitrocnct.com",
+    "nit.ro",
+    "btloader.com",
+    "ad-delivery.net",
+    "doubleclick.net",
+    "inmobi.com",
+    "adnxs.com",
+    "amazon-adsystem.com",
+    "casalemedia.com",
+    "criteo.com",
+    "pubmatic.com",
+    "rubiconproject.com",
+    "sharethrough.com",
+    "openx.net",
+    "3lift.com",
+    "smartadserver.com",
+]
+
 COMMON_EXCLUDES = [
     r"/offset/0/?$",          # identical to the base page
     # Anchored on the right: a bare "/forum" would also swallow legitimate pages
@@ -39,6 +70,17 @@ class Profile:
     description: str
     favicon: str
     excludes: list[str] = field(default_factory=lambda: list(COMMON_EXCLUDES))
+
+    block_hosts: list[str] = field(default_factory=lambda: list(BLOCK_HOSTS))
+
+    def block_rules(self) -> list[dict[str, str]]:
+        """browsertrix blockRules that drop ad/consent/tracking requests.
+
+        Matched on the host portion only, anchored so that a blocked suffix cannot
+        accidentally match an unrelated host that merely contains it.
+        """
+        hosts = "|".join(h.replace(".", r"\.") for h in self.block_hosts)
+        return [{"url": rf"^https?://([^/]+\.)?({hosts})(:\d+)?/", "type": "block"}]
 
     @property
     def all_hosts(self) -> tuple[str, ...]:
