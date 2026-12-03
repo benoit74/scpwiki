@@ -134,7 +134,7 @@ def _run_pass(
     seeds: list[str],
     *,
     workers: int,
-    patient: bool,
+    repair: bool,
     tag: str,
 ) -> tuple[int, float, set[str]]:
     """Run one crawler invocation into `collection`.
@@ -145,7 +145,7 @@ def _run_pass(
     `warc2zim` is handed.
     """
     config = build_config(
-        profile, seeds, collection, workers=workers, patient=patient
+        profile, seeds, collection, workers=workers, repair=repair
     )
     config_path = work / f"{collection}.{tag}.yaml"
     config_path.write_text(yaml.safe_dump(config, sort_keys=False, width=200))
@@ -208,17 +208,18 @@ def crawl_chunk(
         seeds = [profile.seed_url(slugs[url]) for url in chunk.urls]
         code, seconds, incomplete = _run_pass(
             profile, work, image, collection, seeds,
-            workers=workers, patient=False, tag="main",
+            workers=workers, repair=False, tag="main",
         )
     while code == 0 and incomplete and rounds < repair_rounds:
         rounds += 1
         targets = sorted(incomplete)
         print(f"    repairing {len(targets)} partially captured page(s), "
               f"round {rounds}", flush=True)
-        # One worker and a patient budget: a slow page gets the whole browser.
+        # One worker and no link following: the page gets the whole browser and
+        # a scope of exactly itself.
         repair_code, repair_seconds, still = _run_pass(
             profile, work, image, collection, targets,
-            workers=1, patient=True,
+            workers=1, repair=True,
             tag=f"repair{int(time.time())}-{rounds}",
         )
         seconds += repair_seconds

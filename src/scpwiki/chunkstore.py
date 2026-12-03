@@ -155,6 +155,13 @@ class ChunkStore:
             self._storage.check_credentials(
                 list_buckets=True, bucket=True, write=True, read=True, failsafe=False
             )
+            # Write the same key twice. Chunks are overwritten in place on
+            # re-crawl, and object lock only refuses the *second* write -- so a
+            # locked bucket passes every single-write check and then fails per
+            # chunk, hours in. That is how the first bucket got through.
+            probe = f"{KEY_PREFIX}/{_safe_namespace(self.zim_name)}/.writable-probe"
+            for _ in range(2):
+                self._storage.put_text_object(key=probe, content="probe")
         except Exception as exc:
             # Credential errors routinely echo the URL back; re-raise redacted so
             # the secret cannot reach a log or a session transcript.

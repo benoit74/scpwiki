@@ -33,9 +33,9 @@ def _record_passes(monkeypatch, outcomes):
 
     calls = []
 
-    def fake(profile, work, image, collection, seeds, *, workers, patient, tag):
+    def fake(profile, work, image, collection, seeds, *, workers, repair, tag):
         calls.append({"seeds": list(seeds), "workers": workers,
-                      "patient": patient, "tag": tag})
+                      "repair": repair, "tag": tag})
         return outcomes[len(calls) - 1]
 
     monkeypatch.setattr(runner, "_run_pass", fake)
@@ -56,7 +56,7 @@ def test_repair_seeds_only_the_partial_pages(monkeypatch, tmp_path):
     # The point of the exercise: the repair crawls 2 pages, not 20.
     assert sorted(calls[1]["seeds"]) == sorted(SLOW)
     assert calls[1]["workers"] == 1, "a slow page should get the whole browser"
-    assert calls[1]["patient"] is True
+    assert calls[1]["repair"] is True
     assert outcome["incomplete_pages"] == []
     assert sorted(outcome["repaired_pages"]) == sorted(SLOW)
     assert outcome["repair_rounds"] == 1
@@ -115,7 +115,7 @@ def test_resume_of_an_incomplete_chunk_repairs_only_listed_pages(
     assert calls[0]["tag"].startswith("repair")
     assert sorted(calls[0]["seeds"]) == sorted(SLOW)
     assert calls[0]["workers"] == 1
-    assert calls[0]["patient"] is True
+    assert calls[0]["repair"] is True
     assert outcome["incomplete_pages"] == []
     assert sorted(outcome["repaired_pages"]) == sorted(SLOW)
 
