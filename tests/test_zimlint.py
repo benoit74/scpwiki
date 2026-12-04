@@ -138,3 +138,18 @@ def test_percent_encoded_paths_compare_equal_to_their_decoded_entry():
     assert decode_path("-/host/a%20b.png") == "-/host/a b.png"
     # already-decoded paths are unchanged, so the comparison is symmetric
     assert decode_path("-/host/component:theme/1") == "-/host/component:theme/1"
+
+
+def test_resolution_preserves_a_meaningful_trailing_slash():
+    """warc2zim stores a home page at "<host>/" but articles at "<host>/<page>".
+
+    So a trailing slash distinguishes two different entries, and normpath
+    stripping it turned every `./` link from a home page into a phantom dangling
+    link -- 5,047 of them on the 1,000-page ZIM. kiwix-serve answers
+    "scp-wiki.wikidot.com/" with 200 and "scp-wiki.wikidot.com" with 404.
+    """
+    assert _resolve("-/scp-wiki.wikidot.com/", "./") == "-/scp-wiki.wikidot.com/"
+    assert _resolve("-/host/a/b.html", "../") == "-/host/"
+    # a link to a real page must not gain one
+    assert _resolve("-/host/a/b.html", "c.html") == "-/host/a/c.html"
+    assert _resolve("-/host/a/b.html", "../c") == "-/host/c"

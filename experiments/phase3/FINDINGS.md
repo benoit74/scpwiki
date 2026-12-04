@@ -99,31 +99,43 @@ seeds.
   that reached a URL. It is not a crawled page (the include regex requires digits); some JS
   built it and the browser fetched it, so it was captured as a *resource*. Harmless but ugly.
 
-**Dangling links: 28,767 reported, 12,392 real.** The first figure was wrong, and the error
-was mine: `zimlint` compared raw resolved paths against raw entry paths without
-percent-decoding. Wikidot namespaces pages with a colon, and a link to `component:theme` is
-usually written `component%3Atheme` — **kiwix-serve decodes before lookup, so both
-`component:theme/1` and `component%3Atheme/1` return HTTP 200 from the same ZIM.** Decoding
-before comparison removed **16,375 invented findings (57%)**. This had been written up as
-the most valuable fix outstanding; it was a bug in the reviewer.
+**Dangling links: 28,767 reported, 7,475 real.** 74% of the original figure was invented by
+`zimlint`, in three separate resolver bugs, each verified against kiwix-serve rather than
+reasoned about:
 
-The 12,392 that remain, fully accounted for:
+| | removed | cause |
+|---|---|---|
+| 28,767 → 12,392 | 16,375 | **no percent-decoding.** Wikidot namespaces with a colon and links are written `%3A`; kiwix-serve decodes before lookup, so `component:theme/1` and `component%3Atheme/1` both return 200 from the same ZIM |
+| 12,392 → 7,475 | 4,917 | **`normpath` stripping a meaningful trailing slash.** warc2zim stores a home page at `<host>/` but articles at `<host>/<page>`, so the slash distinguishes two entries. kiwix-serve answers `scp-wiki.wikidot.com/` with 200 and the stripped form with 404 |
+
+The 7,475 that survive:
 
 | count | what | verdict |
 |---|---|---|
-| 5,047 | `..` / parent-directory links resolving to `…/scp-2998/` with a trailing slash | real, cosmetic; known class (zimit has `test_trailing_slash_redirect.py`) |
-| 2,639 | `local--iosicon/*` Apple touch icons | never fetched by any browser, so never captured |
-| 2,584 | `styleFrame.html?…theme=<url>` variants | a theme whose CSS we did not capture |
-| 1,288 | `s.nitropay.com` references | **intended**: blocked by our ad rules, the HTML reference remains |
-| 504 | `scp-sandbox-3.wdfiles.com` and other branches' file stores | **intended**: blocked by the foreign-filestore rule |
-| 314 | images | to characterise |
-| 12 | `component:*/code/N` | our own `/code` exclusion — a far smaller effect than first claimed |
-| 4 | author avatars | the Phase 2 repair fixed nearly all of these |
+| 2,639 | `local--iosicon/*` Apple touch icons | no browser fetches them, so never captured |
+| 2,596 | `styleFrame.html?…theme=<url>` variants | a theme whose CSS we did not capture — **the one item worth pursuing** |
+| 1,288 | `s.nitropay.com` | **intended**: ad rules block it, the HTML reference remains |
+| 687 | other | to characterise |
+| 265 | sandbox / other branches' file stores | **intended**: the foreign-filestore rule |
 
-So **~1,792 are deliberate** consequences of blocking decisions, and **~7,686 are cosmetic**
-(trailing slashes and icons no browser requests). The one genuinely worth pursuing is
-`styleFrame` at 2,584 — which may itself be a side-effect of the new foreign-filestore
-block, since many theme URLs point at other branches' `wdfiles` hosts.
+So **1,553 are deliberate** and **2,639 are icons nothing requests**. The real question is
+`styleFrame`, and the leading suspicion is that it is self-inflicted by this phase's
+foreign-filestore block, since many theme URLs point at other branches' `wdfiles` hosts.
+
+### On a trailing-slash redirect option
+
+Worth recording because it was proposed and the measurement answered it: a systematic
+`path/` → `path` redirect would have fixed **0 of the 5,047** trailing-slash findings, because
+they were the resolver bug above rather than a ZIM defect.
+
+The underlying gap is real but *unexercised*: `scp-2998/` does return **404 with no
+redirect**, and kiwix-serve does not normalise trailing slashes. Nothing in this corpus links
+to that form, so it costs nothing today.
+
+If such an option were added, note it must work **both ways**: one ZIM holds the home page at
+`<host>/` *and* articles at `<host>/<page>`, so "add the complementary spelling for each HTML
+entry" is the correct rule, not "strip the slash". Cost is about one redirect per HTML page —
+~25k for the full branch, which is entry-table space only.
 
 ## One self-inflicted failure worth recording
 

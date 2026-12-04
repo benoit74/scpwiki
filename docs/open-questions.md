@@ -11,7 +11,15 @@ Phase 3 or the upstream drafts.
   invented. Real remainder is 12,392, of which ~1,792 are deliberate (blocked ads and foreign
   file stores) and ~7,686 cosmetic (trailing slashes, Apple touch icons).
 - ~~Narrow the `/code` exclusion~~ — measured at **12** dangling links, not a priority.
-- **`styleFrame` theme variants: 2,584 dangling.** The one remaining item worth pursuing.
+- **`zimlint` had three resolver bugs**, which together invented 74% of the reported dangling
+  links (28,767 → 7,475): no percent-decoding, and `normpath` stripping a meaningful trailing
+  slash. Both fixed and verified against kiwix-serve. Worth remembering that this tool's
+  output needs checking against the server before any of it is believed.
+- **A trailing-slash redirect option** would fix none of today's findings, but the gap is
+  real and unexercised: `scp-2998/` is a 404 and kiwix-serve does not normalise. If added it
+  must work both ways, since one ZIM holds the home page at `<host>/` and articles at
+  `<host>/<page>`.
+- **`styleFrame` theme variants: 2,596 dangling.** The one remaining item worth pursuing.
   Possibly a side-effect of the new foreign-filestore block, since many theme URLs point at
   other branches' `wdfiles` hosts — i.e. we may have blocked CSS that pages legitimately
   need. Worth checking before Phase 4.

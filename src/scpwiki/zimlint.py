@@ -130,7 +130,17 @@ def _resolve(source_path: str, link: str) -> str | None:
     split = urlsplit(joined)
     if split.hostname != _RESOLVE_HOST:
         return None
-    return normpath(split.path.lstrip("/"))
+    # Preserve a trailing slash: `normpath` strips it, but it is meaningful here.
+    # warc2zim stores a site's home page at "<host>/" *with* the slash while
+    # articles are stored without one, so dropping it turns a correct `./` link
+    # from the home page into a phantom dangling link. That accounted for 5,047 of
+    # them on the 1,000-page ZIM -- verified against kiwix-serve, which answers
+    # "scp-wiki.wikidot.com/" with 200 and the slash-stripped form with 404.
+    raw = split.path.lstrip("/")
+    resolved = normpath(raw)
+    if raw.endswith("/") and not resolved.endswith("/"):
+        resolved += "/"
+    return resolved
 
 
 def scan(zim_path: Path, in_scope: list[str], canonical: str | None = None) -> Report:
