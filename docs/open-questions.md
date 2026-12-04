@@ -125,3 +125,20 @@ and if it goes away the design needs Wikidot's own `/system:list-all-pages`. A f
 planned but never built, since Crom has been reliable and exposes `revisionCount`, which is
 what makes the incremental cache work. Worth building before Phase 4 commits days of crawling
 to it?
+
+## Menu links the custom CSS deliberately leaves alone
+
+`assets/scp-custom.css` hides the menu links that **cannot** work offline — the
+`random:` modules, `system:` pages, forum links, tag search. These it leaves,
+because whether they work depends on the seed list rather than on the live site:
+
+| link | target | why it was left |
+|---|---|---|
+| New Pages | `/new-pages-feed` | a ListPages page ; captured if Crom enumerates it, and then a frozen but readable snapshot |
+| Shortest / Top Rated | `/shortest-pages-this-month`, `/top-rated-pages-this-month` | same, and the "this month" framing is misleading offline either way |
+| Lowest Rated Pages | `/lowest-rated-pages` | same |
+| Staff List etc. | `05command.wikidot.com` | hidden, since that wiki is out of scope — but the same applies to any other sibling wiki a menu links to |
+
+Decide once the Phase 4 seed list exists: anything in it stays, anything not in
+it should join the hidden set. A dangling-link report over the built ZIM answers
+this directly.

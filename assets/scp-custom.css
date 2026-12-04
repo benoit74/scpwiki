@@ -1,0 +1,131 @@
+/* Hide the parts of the SCP wiki's chrome that cannot work inside a ZIM.
+ *
+ * Passed to warc2zim as --custom-css, so it applies to every page.
+ *
+ * `!important` throughout is not defensive habit: Wikidot's own JS writes inline
+ * styles on some of these elements (#footer arrives as
+ * style="display: block; visibility: visible"), and an inline style beats any
+ * stylesheet rule without it.
+ *
+ * Selectors verified against live markup of scp-173, the front page and
+ * scp-series on 2026-12-04.
+ */
+
+/* --- Account and search ------------------------------------------------- */
+
+/* "Create account or Sign in" — there is no Wikidot to sign in to */
+#login-status {
+  display: none !important;
+}
+
+/* Wikidot's server-side search. The reader provides its own, which works */
+#search-top-box {
+  display: none !important;
+}
+
+/* --- Side bar blocks ---------------------------------------------------- */
+
+/* The social buttons row: six icon links to Facebook, X, Reddit, Instagram,
+ * Bluesky and Discord. All leave the ZIM */
+#side-bar .side-block.media {
+  display: none !important;
+}
+
+/* The interwiki menu, listing the same article on other language branches.
+ * Its iframe is populated at view time from api.crom.avn.sh, so offline it only
+ * ever renders an empty shell. The wrapper is hidden for the sidebar copy, the
+ * iframe itself for any other placement, and the bare <p> Wikidot wraps it in is
+ * collapsed so it leaves no gap */
+#side-bar .scpnet-interwiki-wrapper,
+iframe[src*="interwikiFrame.html"] {
+  display: none !important;
+}
+
+p:has(> iframe[src*="interwikiFrame.html"]) {
+  display: none !important;
+}
+
+/* --- Page action buttons ------------------------------------------------ */
+
+/* Edit / Rate / Tags / Discuss / History / Files / Print / Site tools, the
+ * "+ Options" expander and the second row it reveals (Edit Sections, Append,
+ * Edit Meta, Watchers, Backlinks, Page Source, Parent, Lock, Rename, Delete).
+ * Every one of them needs the live site.
+ *
+ * #page-info is deliberately left alone: "page revision: 57, last edited:
+ * 02 Apr 2025" is provenance worth keeping in an offline copy */
+#page-options-bottom,
+#page-options-bottom-2,
+#more-options-button,
+#page-options-area-bottom,
+#action-area-top {
+  display: none !important;
+}
+
+/* Wikidot appends these tooltip holders to <body>, outside the page container */
+#page-options-bottom-tips,
+#page-options-bottom-2-tips {
+  display: none !important;
+}
+
+/* The in-content rating widget. The score is kept — it is information about the
+ * article — while the vote and cancel controls, which post to the live site, are
+ * not */
+.page-rate-widget-box .rateup,
+.page-rate-widget-box .ratedown,
+.page-rate-widget-box .cancel {
+  display: none !important;
+}
+
+/* --- Footer ------------------------------------------------------------- */
+
+/* Wikidot's own footer: "Powered by Wikidot.com", Help, Terms of Service,
+ * Privacy, "Report a bug", "Flag as objectionable". None of it applies to a ZIM.
+ *
+ * #license-area is a sibling, not a child, and is NOT hidden: the Creative
+ * Commons BY-SA attribution has to stay */
+#footer {
+  display: none !important;
+}
+
+/* --- Menu links with no offline target ---------------------------------- */
+
+/* Each of these needs the live site to answer, so offline the link is dead:
+ *
+ *   random:        Wikidot modules that pick a page server-side and redirect
+ *   random-search  the same, behind a form
+ *   system:        Wikidot dynamic modules ("Join the Site", "Recent Changes")
+ *   forum:         the forum is captured as its own ZIM, not this one
+ *   tag-search     server-side search over tags
+ *
+ * The side bar is a flat run of .heading and .menu-item siblings, so a whole
+ * .menu-item is hidden wherever every link in it is dead -- hiding only the <a>
+ * would leave its label and separators behind */
+#side-bar .menu-item:has(a[href^="/random:"]),
+#side-bar .menu-item:has(a[href="/random-search"]),
+#side-bar .menu-item:has(a[href^="/system:"]),
+#side-bar .menu-item:has(a[href="/tag-search"]),
+#side-bar .menu-item:has(a[href^="/forum"]):not(:has(a[href="/"])) {
+  display: none !important;
+}
+
+/* ...which would leave the "Random" heading standing over nothing. It is the one
+ * heading immediately followed by a menu item of random links, so it can be
+ * matched structurally rather than by its text */
+#side-bar .heading:has(+ .menu-item a[href^="/random:"]) {
+  display: none !important;
+}
+
+/* "Main | Forum" holds one live link and one dead one, so only the dead link
+ * goes. This leaves a trailing "|" separator, which is Wikidot's own text node
+ * and not addressable in CSS */
+#side-bar .menu-item:has(a[href="/"]) a[href^="/forum"] {
+  display: none !important;
+}
+
+/* 05command is a separate wiki, excluded from this ZIM's scope, and Wikidot's
+ * javascript:; hooks have no handler left offline */
+:is(#top-bar, #side-bar) a[href*="05command.wikidot.com"],
+:is(#top-bar, #side-bar) a[href^="javascript:"] {
+  display: none !important;
+}
