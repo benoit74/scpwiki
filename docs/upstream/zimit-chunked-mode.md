@@ -199,54 +199,92 @@ def run_chunked_crawl(args, base_args, root, seeds) -> list[Path]:
     return find_warc_dirs(root, collection=None)
 ```
 
-### How the seed list reaches a Zimfarm task
+### Two proposals, not one — and only the second needs chunking
 
-This is the part that needs a decision, because the mechanism exists but is not reachable.
+The most valuable thing found while building this does not need chunking at all, so it
+should be split out and turned on unconditionally:
 
-**`--seedFile` already does exactly the right thing.** zimit accepts either a local path or
-an HTTP(S) URL and downloads it, one URL per line. So a recipe would hold a *fixed* URL, the
-flag value never changes between relaunches, and the list itself is produced outside zimit.
+**(a) Detect and repair partially captured pages.** When a page outruns its load budget the
+crawler moves on, records it as crawled, and **exits 0**. Nothing says the capture was
+partial. Measured across two phases, **roughly 80% of chunks** contained at least one such
+page; on one page it silently cost 47 of 50 contributor avatars. The fix needs no seed list,
+no chunking and no S3: after the crawl, read the crawler's own log for
+`Page load timed out` / `Skipping behaviors for slow page`, then re-crawl just those pages
+with one worker and no link following, into the same collection. **This applies to every
+zimit recipe and should be default with no flag.**
 
-**But `seedFile` is not in `offliner-definition.json`.** Of the 73 flags exposed to Zimfarm,
-`seeds` is there while `seedFile`, `scopeIncludeRx`, `collection` and `useSitemap` are not.
-So today a recipe can only pass `seeds` as a comma-separated string — **1.70 MiB** for the
-25,513-page English branch, in a single JSON config field. Not viable.
+**(b) Chunked crawling.** This is the part that needs a seed list, and therefore cannot be
+universal: most recipes start from one seed and spider, where there is no list to chunk
+(see "When you cannot enumerate at all" above for what that would take).
 
-So the enabling change is small and separable from chunking:
+### Should chunking be on by default?
 
-| change | why |
+Probably yes, because with a large default chunk size it is a **no-op for almost every
+existing recipe**: a site with fewer pages than the chunk size is a single chunk, which is
+byte-for-byte today's behaviour. Only large enumerated crawls get chunked, which is exactly
+where the benefit is.
+
+Measured costs when it does engage, with no S3 configured:
+
+| cost | measured | effect |
+|---|---|---|
+| shared assets re-fetched | **once per chunk, not per page** (R0) | WARC volume and bandwidth only — `warc2zim` dedups by path, so the ZIM is unaffected |
+| browser start per chunk | seconds; 27 chunks for 1,000 pages | negligible |
+| extra crawler invocations | one per chunk | negligible |
+
+And the benefits survive without S3: partial-capture repair, per-chunk retry, bounded work
+per unit, and resumability *within* a run.
+
+On whether a size knob is needed at all: I would keep one, because we have measurements from
+exactly one site and chunk size interacts with things we have not tested elsewhere — but it
+should rarely need setting, and `0` meaning "never chunk" is worth having as an escape hatch
+while that experience accumulates.
+
+### Getting the seed list in: already possible, except from a private bucket
+
+**Correction to an earlier draft of this document:** `offliner-definition.json` uses
+snake_case, and `seed_file`, `scope_include_rx` and `use_sitemap` are **already exposed**.
+Nothing needs adding. A recipe can set `seed_file` to a fixed HTTPS URL today, which also
+satisfies "no flag value changes between relaunches" — the URL is stable even as its content
+is refreshed, and content-defined chunking confines a refresh to the chunks that moved.
+
+The open problem is that our seed file naturally belongs in the **same bucket as the chunk
+cache**, which is not public. Three options:
+
+| option | verdict |
 |---|---|
-| expose `seedFile` | the only generic way to get a large seed list into a task |
-| expose `scopeIncludeRx` | needed for the `{seeds}` placeholder below; also useful on its own |
-| expose `useSitemap` | the portable enumerator for sites that publish one, which is many |
+| make the object public | `kiwixstorage.allow_public_downloads_on()` is **bucket-wide**, so it would expose every chunk WARC too. No. |
+| a presigned URL | expires, so the flag value would have to change between relaunches. Breaks the constraint. No. |
+| **zimit fetches `seed_file` with the S3 credentials it already has** | clean: one credential, no expiry, stable flag value, nothing public |
 
-Who produces the list stays outside zimit: a sitemap, a platform API, a previous crawl's
-`pages.jsonl`, or a site-specific script. For SCP it is this repo's Crom enumerator writing
-to the same bucket the chunk cache uses, so the recipe points at a stable object.
+The third needs `seed_file` to accept a bucket-relative key or `s3://` form, resolved against
+the same `--s3-url-with-credentials` the chunk cache uses. Small, and it removes the need for
+any public hosting.
 
-### The seed format needs one opaque field
+A zero-change alternative is a separate small public bucket holding only seed files. That
+works today and may be preferable if adding S3 awareness to `seed_file` is unwelcome.
 
-`--seedFile` is one URL per line, which loses the per-seed metadata the cache depends on. A
-chunk is reusable only while its pages' **upstream revisions** are unchanged, and a plain URL
-list cannot express that — so the cache would degrade to membership-only plus a TTL, which
-gives up most of the answer to #333.
+### One opaque field in the seed format
 
-The generic fix is one optional field. Let `--seedFile` also accept JSONL:
+`seed_file` is one URL per line, which cannot carry the per-seed **revision** the cache keys
+on — so without it the cache degrades to membership-only plus a TTL, giving up most of the
+answer to #333.
+
+The generic fix is one optional field. Let `seed_file` also accept JSONL:
 
 ```json
 {"url": "https://scp-wiki.wikidot.com/scp-173", "version": "57"}
 ```
 
-where `version` is an **opaque token zimit never interprets** — it only folds it into the
-chunk cache key. Callers supply whatever their index offers: a sitemap's `lastmod`, a
-revision count, an ETag, a content hash, or nothing at all. That keeps "what counts as
-changed" entirely with the caller while giving zimit a precise invalidation signal.
+`version` is **opaque** — zimit never interprets it, only folds it into the chunk cache key.
+Callers supply whatever their index offers: a sitemap's `lastmod`, a revision count, an ETag,
+a content hash, or nothing.
 
-### Flags: two new ones, and nothing to change between runs
+### Flags, and nothing to change between runs
 
 | flag | default | what it does |
 |---|---|---|
-| `--chunk-size N` | `0` (off) | seeds per chunk; `0` keeps today's single-crawl behaviour exactly |
+| `--chunk-size N` | a large value, so small sites are unaffected | seeds per chunk; `0` disables chunking entirely |
 | `--s3-url-with-credentials` | unset | the chunk cache, in the form the other openZIM scrapers already use |
 
 Everything else — retries, repair rounds, chunk concurrency — gets a default and no flag,
