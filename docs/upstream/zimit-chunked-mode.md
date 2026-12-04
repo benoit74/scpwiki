@@ -70,5 +70,3 @@ filed separately helps both cases.
 - Split this into "chunked crawling" and "S3 chunk cache", or land as one?
 - Is `--chunk-size 0` worth keeping, or should chunking be unconditional with `seed_file`?
 - Chunk cache TTL: one month seems a reasonable floor.
-
-Prototype (host-side, not a zimit patch): https://github.com/benoit74/scpwiki

@@ -1,8 +1,7 @@
 # [python-scraperlib] Two fuzzy rules for the SCP wiki
 
 Driver: [zim-requests#402](https://github.com/openzim/zim-requests/issues/402) (plus #1829 FR,
-#1830 CN). Both rules are in `rules/rules.yaml`; branch:
-https://github.com/benoit74/scpwiki (`docs/upstream/`).
+#1830 CN). Both rules go in `rules/rules.yaml`.
 
 ## 1. `scp_alias_hosts` — four hostnames, one wiki
 

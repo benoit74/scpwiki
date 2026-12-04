@@ -61,10 +61,9 @@ Phase 3 or the upstream drafts.
 
 ## 1. Licence for this repo
 
-`github.com/benoit74/scpwiki` is public with **no LICENSE**. I deliberately did not pick
-one: a public repo without a licence leaves contributors on murky ground, but the wrong
-licence is hard to undo. openZIM convention is GPL-3.0-or-later. Say which and I will add
-it.
+This repo has **no LICENSE**. I deliberately did not pick one: the wrong licence is hard to
+undo. openZIM convention is GPL-3.0-or-later. Say which and I will add it. Less pressing
+while the repo is not public, but it gates ever making it so.
 
 ## 2. Does Phase 4 run as one Zimfarm task or several?
 

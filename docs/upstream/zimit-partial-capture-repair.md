@@ -70,16 +70,3 @@ until someone shows otherwise.
 The repair's seed list is derived from `pages.jsonl`, not supplied by the user, so this needs
 no flags and works for a spidering crawl as much as an enumerated one. It costs nothing when
 nothing is partial: on a well-behaved site the selection is empty.
-
-## One more observation, offered with a caveat
-
-Running three crawler processes in parallel on one host took the affected pages from 19 to
-**79 of the same 165**, while still producing **zero non-zero exits**. So by exit code the extra
-concurrency looks free, and anyone tuning against failure rate would conclude they could push
-much harder.
-
-The caveat: that was three separate crawler containers under our own orchestration, not the
-crawler's own `--workers`. We have not tested whether `--workers` behaves the same way, so
-treat it as a hypothesis worth checking rather than a result about that flag.
-
-Prototype: https://github.com/benoit74/scpwiki
