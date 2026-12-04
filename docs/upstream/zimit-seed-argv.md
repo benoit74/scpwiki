@@ -34,6 +34,3 @@ is mostly there — what changes is that the crawler receives a path rather than
 
 One detail to preserve: `seeds[0]` is used as warc2zim's `--url` (`zimit.py:881`), so the
 resolved list is still needed in-process, and the order of the file must stay stable.
-
-Filed separately from the chunked-crawling proposal because it stands on its own: the limit is
-reachable today, by any crawl with a large seed list, whether or not chunking ever lands.
