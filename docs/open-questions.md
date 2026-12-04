@@ -36,6 +36,19 @@ Phase 3 or the upstream drafts.
 - **Phase 4 concurrency: `--parallel 1`** (decided). At 3 there were zero crawler failures
   but ~4× the partial captures; the repair passes cost more than the parallelism saves.
 
+## 0b. Zimfarm cannot pass a seed list today
+
+`seedFile` is **not exposed in `offliner-definition.json`** — of 73 flags, `seeds` is there
+but `seedFile`, `scopeIncludeRx`, `collection` and `useSitemap` are not. A recipe can
+therefore only pass `seeds` as a comma-separated string, which is 1.70 MiB for the English
+branch. Exposing `seedFile` is the enabling change for Phase 4 and is independent of
+chunking.
+
+Also: `seedFile` is one URL per line, so it cannot carry the per-seed revision the chunk
+cache keys on. Proposal is one optional JSONL form with an opaque `version` field that zimit
+never interprets. Confirmed that a Zimfarm task may be relaunched freely, so the only
+constraint is that no flag value changes between runs — which a fixed seed-file URL satisfies.
+
 ## 1. Licence for this repo
 
 `github.com/benoit74/scpwiki` is public with **no LICENSE**. I deliberately did not pick

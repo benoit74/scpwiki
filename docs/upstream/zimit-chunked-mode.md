@@ -199,6 +199,49 @@ def run_chunked_crawl(args, base_args, root, seeds) -> list[Path]:
     return find_warc_dirs(root, collection=None)
 ```
 
+### How the seed list reaches a Zimfarm task
+
+This is the part that needs a decision, because the mechanism exists but is not reachable.
+
+**`--seedFile` already does exactly the right thing.** zimit accepts either a local path or
+an HTTP(S) URL and downloads it, one URL per line. So a recipe would hold a *fixed* URL, the
+flag value never changes between relaunches, and the list itself is produced outside zimit.
+
+**But `seedFile` is not in `offliner-definition.json`.** Of the 73 flags exposed to Zimfarm,
+`seeds` is there while `seedFile`, `scopeIncludeRx`, `collection` and `useSitemap` are not.
+So today a recipe can only pass `seeds` as a comma-separated string — **1.70 MiB** for the
+25,513-page English branch, in a single JSON config field. Not viable.
+
+So the enabling change is small and separable from chunking:
+
+| change | why |
+|---|---|
+| expose `seedFile` | the only generic way to get a large seed list into a task |
+| expose `scopeIncludeRx` | needed for the `{seeds}` placeholder below; also useful on its own |
+| expose `useSitemap` | the portable enumerator for sites that publish one, which is many |
+
+Who produces the list stays outside zimit: a sitemap, a platform API, a previous crawl's
+`pages.jsonl`, or a site-specific script. For SCP it is this repo's Crom enumerator writing
+to the same bucket the chunk cache uses, so the recipe points at a stable object.
+
+### The seed format needs one opaque field
+
+`--seedFile` is one URL per line, which loses the per-seed metadata the cache depends on. A
+chunk is reusable only while its pages' **upstream revisions** are unchanged, and a plain URL
+list cannot express that — so the cache would degrade to membership-only plus a TTL, which
+gives up most of the answer to #333.
+
+The generic fix is one optional field. Let `--seedFile` also accept JSONL:
+
+```json
+{"url": "https://scp-wiki.wikidot.com/scp-173", "version": "57"}
+```
+
+where `version` is an **opaque token zimit never interprets** — it only folds it into the
+chunk cache key. Callers supply whatever their index offers: a sitemap's `lastmod`, a
+revision count, an ETag, a content hash, or nothing at all. That keeps "what counts as
+changed" entirely with the caller while giving zimit a precise invalidation signal.
+
 ### Flags: two new ones, and nothing to change between runs
 
 | flag | default | what it does |
