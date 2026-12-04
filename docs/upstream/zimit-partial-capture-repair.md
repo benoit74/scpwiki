@@ -4,14 +4,35 @@ Found while working on the SCP wiki ([zim-requests#402](https://github.com/openz
 
 ## Problem
 
-When a page outruns its load budget, browsertrix logs it, moves on, records it as crawled, and
-the crawl **exits 0**. Nothing in the exit code, the stats file or the WARC indicates that page
-was captured incompletely. The ZIM is built from it and looks fine.
+When a page outruns its load budget, the crawler logs it, skips its behaviors, records the page
+as crawled and the crawl **exits 0**. Nothing in the exit code or the WARC says that page was
+captured incompletely, so the ZIM is built from it and looks fine.
 
-It is common rather than exceptional: across two phases of crawling scp-wiki, **roughly 80% of
-crawl units contained at least one such page**. The cost is invisible unless you look — on one
-page whose licensing box credits 50 contributors, the partial capture kept **3 of their 50
-avatars**, while the crawl reported success.
+On a 165-page crawl of scp-wiki, **19 pages (11.5%) finished in that state** — spread over 6 of
+the 8 crawl units, every one of which reported success. The cost is invisible unless you go
+looking: one of those pages has a licensing box crediting 50 contributors, and the capture kept
+**3 of their 50 avatars**.
+
+## The crawler already records this, in `pages.jsonl`
+
+This is the part worth acting on. `LoadState` has five values, and a page that completes
+normally reaches `BEHAVIORS_DONE = 4`; one whose behaviors were skipped stops at
+`EXTRACTION_DONE = 3` (`util/state.ts`). `writePage()` puts that value straight into
+`pages.jsonl`:
+
+```js
+const row = { id: pageid, url, title, loadState };
+```
+
+So the signal is already structured, already persisted, and already in a file warc2zim reads
+(`--pages-metadata`, added in 2.4.0). Present in 1.14.1 and 1.15.2, and in the 1.15.4 zimit
+pins — no crawler change needed.
+
+Selecting on `loadState` is also strictly better than matching the crawler's log messages,
+which was our first approach: it catches behaviors that *timed out* (`timedRun(...,
+"Behaviors timed out")` leaves `loadState` at 3) as well as the two skip paths, and it does not
+depend on log wording. One caveat — the threshold has to be conditional, since with behaviors
+disabled nothing ever reaches 4.
 
 ## A longer timeout is not the fix
 
@@ -20,35 +41,37 @@ failure took **321 s** against a 300 s ceiling and failed anyway — then succee
 on the next attempt with identical settings. These are stalls, not slow pages, so no timeout
 value is right: waiting does not unstick them, retrying does.
 
-(Worth knowing separately: setting `behaviorTimeout` *below* its 90 s default is itself a way
-to provoke the warning that marks a page partial.)
-
 ## Proposal
 
-After the crawl, read the crawler's own log for the two messages it already emits —
-`Page load timed out, loading but slowly, skipping behaviors` and
-`Skipping behaviors for slow page` — then re-crawl exactly those pages into the same
-collection with **one worker and no link following** (`depth: 0`, empty `include`), for a
-bounded number of rounds while the set shrinks. What makes a repair succeed is isolation, not
-patience.
+After the crawl, read `pages.jsonl`, take the pages that finished below the expected
+`loadState`, and re-crawl exactly those into the same collection with **one worker and no link
+following** (`depth: 0`, empty `include`), for a bounded number of rounds while the set
+shrinks. What makes a repair succeed is isolation, not patience.
 
 Three details that are easy to get wrong:
 
-- **Scope the log scan to the pass that just ran.** The crawler appends a log per run, so
-  scanning all of them keeps re-reporting a page a later pass already repaired.
+- **Scope the selection to the pass that just ran**, or a page a later pass already repaired
+  keeps being re-reported.
 - **No link following on the repair pass.** Seeding one paginated page with it enabled produced
   a 14-page crawl, re-fetching neighbours the main pass already had.
-- **Do not retry the whole crawl.** At an 80% hit rate that re-crawls nearly everything to fix
-  one or two pages, and since the slowness belongs to the site each attempt surfaces a
-  different set.
+- **Do not retry the whole crawl.** 6 of 8 units here had at least one affected page, so that
+  re-crawls nearly everything to fix one or two — and since the slowness belongs to the site,
+  each attempt surfaces a different set and may never converge.
 
 ## Why it should be unconditional
 
 No seed list, no flags, no S3 — so it works for a spidering crawl as much as an enumerated one,
-and costs nothing when nothing is partial: on a well-behaved site the log scan finds nothing.
+and costs nothing when nothing is partial: on a well-behaved site the selection is empty.
 
-Also relevant: concurrency makes this worse invisibly. At `--parallel 3` we saw **zero crawler
-failures** but roughly **four times** the partial captures versus serial crawling. Tuning
-concurrency against exit codes alone will mislead.
+## One more observation, offered with a caveat
+
+Running three crawler processes in parallel on one host took the affected pages from 19 to
+**79 of the same 165**, while still producing **zero non-zero exits**. So by exit code the extra
+concurrency looks free, and anyone tuning against failure rate would conclude they could push
+much harder.
+
+The caveat: that was three separate crawler containers under our own orchestration, not the
+crawler's own `--workers`. We have not tested whether `--workers` behaves the same way, so
+treat it as a hypothesis worth checking rather than a result about that flag.
 
 Prototype: https://github.com/benoit74/scpwiki
