@@ -44,24 +44,32 @@ value is right: waiting does not unstick them, retrying does.
 ## Proposal
 
 After the crawl, read `pages.jsonl`, take the pages that finished below the expected
-`loadState`, and re-crawl exactly those into the same collection with **one worker and no link
-following** (`depth: 0`, empty `include`), for a bounded number of rounds while the set
-shrinks. What makes a repair succeed is isolation, not patience.
+`loadState`, and re-crawl exactly those — write them to a seed file and run the same crawl
+again with `depth: 0`, into the same collection — for a bounded number of rounds while the set
+shrinks. No other setting needs to change; the repair differs from the main pass only in which
+pages are in scope.
 
 Three details that are easy to get wrong:
 
+- **`depth: 0` is the operative setting.** With link following left on, seeding one paginated
+  page produced a 14-page crawl, re-fetching neighbours the main pass already had. What went
+  wrong on a partial page is its subresources, not link discovery.
 - **Scope the selection to the pass that just ran**, or a page a later pass already repaired
   keeps being re-reported.
-- **No link following on the repair pass.** Seeding one paginated page with it enabled produced
-  a 14-page crawl, re-fetching neighbours the main pass already had.
 - **Do not retry the whole crawl.** 6 of 8 units here had at least one affected page, so that
   re-crawls nearly everything to fix one or two — and since the slowness belongs to the site,
   each attempt surfaces a different set and may never converge.
 
+Our prototype also drops the repair pass to a single worker, but we have no evidence that this
+matters and are not proposing it: the repair timings above were simply measured that way, and
+we never ran the comparison. Keeping the crawl's normal worker count is the better default
+until someone shows otherwise.
+
 ## Why it should be unconditional
 
-No seed list, no flags, no S3 — so it works for a spidering crawl as much as an enumerated one,
-and costs nothing when nothing is partial: on a well-behaved site the selection is empty.
+The repair's seed list is derived from `pages.jsonl`, not supplied by the user, so this needs
+no flags and works for a spidering crawl as much as an enumerated one. It costs nothing when
+nothing is partial: on a well-behaved site the selection is empty.
 
 ## One more observation, offered with a caveat
 
