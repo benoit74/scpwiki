@@ -7,8 +7,10 @@
  * style="display: block; visibility: visible"), and an inline style beats any
  * stylesheet rule without it.
  *
- * Selectors verified against live markup of scp-173, the front page and
- * scp-series on 2026-12-04.
+ * Selectors verified in a headless browser against live markup of scp-173, the
+ * front page and scp-series on 2026-12-04, at desktop width and under Pixel 2
+ * emulation -- the mobile layout is what a ZIM is mostly read on, and it is
+ * entirely CSS-driven here: the served markup is the same either way.
  */
 
 /* --- Account and search ------------------------------------------------- */
@@ -123,9 +125,27 @@ p:has(> iframe[src*="interwikiFrame.html"]) {
   display: none !important;
 }
 
-/* 05command is a separate wiki, excluded from this ZIM's scope, and Wikidot's
- * javascript:; hooks have no handler left offline */
-:is(#top-bar, #side-bar) a[href*="05command.wikidot.com"],
-:is(#top-bar, #side-bar) a[href^="javascript:"] {
+/* 05command is a separate wiki, excluded from this ZIM's scope */
+:is(#top-bar, #side-bar) a[href*="05command.wikidot.com"] {
+  display: none !important;
+}
+
+/* Deliberately NOT hidden, having been checked under mobile emulation:
+ *
+ * - `javascript:;` links in the menus. The top bar's group headings ("About",
+ *   "Community", "Resources") are bare text in the served HTML and turned into
+ *   `javascript:;` links by the site's own script at view time, so hiding those
+ *   would strip the mobile menu of its headings. The remaining ones inside
+ *   #top-bar are `collapsible-block-link` toggles, which are pure client-side
+ *   and work offline.
+ * - `.mobile-top-bar .open-menu` (the `≡` toggle) and `#side-bar a.close-menu`.
+ *   The side bar is off-canvas on mobile, at left: -400px, and these are the only
+ *   way to reach it.
+ * - `.footer-wikiwalk-nav`, which is the previous/next article navigation
+ *   (`« SCP-172 | SCP-173 | SCP-174 »`), not Wikidot chrome.
+ */
+
+/* Cookie consent, which has nothing to consent to offline */
+#consent-box {
   display: none !important;
 }
