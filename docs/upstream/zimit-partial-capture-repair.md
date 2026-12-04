@@ -1,5 +1,7 @@
 # [zimit] A crawl can exit 0 with pages captured incompletely
 
+> Filed as https://github.com/openzim/zimit/issues/625
+
 Found while working on the SCP wiki ([zim-requests#402](https://github.com/openzim/zim-requests/issues/402)).
 
 ## Problem

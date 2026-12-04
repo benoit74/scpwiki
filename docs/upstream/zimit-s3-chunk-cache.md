@@ -1,6 +1,8 @@
 # [zimit] Optional S3 cache for crawled chunks, so a dead scraper resumes from the bucket
 
-Builds on chunked crawling (filed separately). Driver: the SCP wiki
+> Filed as https://github.com/openzim/zimit/issues/628
+
+Builds on chunked crawling ([#627](https://github.com/openzim/zimit/issues/627)). Driver: the SCP wiki
 ([zim-requests#402](https://github.com/openzim/zim-requests/issues/402)), where several
 previous attempts died mid-crawl and lost everything.
 

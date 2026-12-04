@@ -1,5 +1,7 @@
 # [zimit] Crawl a seed list in chunks, so a failure does not cost the whole crawl
 
+> Filed as https://github.com/openzim/zimit/issues/627
+
 Driver: the SCP wiki ([zim-requests#402](https://github.com/openzim/zim-requests/issues/402)),
 ~25,500 pages and five years of failed attempts. Same shape as
 [#333](https://github.com/openzim/zimit/issues/333) and
@@ -32,7 +34,7 @@ resulting ZIM is identical either way, since warc2zim deduplicates by path.
   positional slices. Adding or removing one seed then perturbs one chunk instead of shifting
   every subsequent one. That matters little for a single run, but it is what makes chunk
   identity stable across runs — and so what makes a cache possible later
-  (filed separately).
+  ([#628](https://github.com/openzim/zimit/issues/628)).
 - **Default: on whenever `seed_file` is passed, 100 seeds per chunk.** Measured overhead on a
   1,000-page crawl: browser restarts 1.2% of crawl time, duplicated shared assets 1.3% of WARC
   bytes, **0% ZIM size impact**. Cheap enough to pay by default for a reliable build, even on a
