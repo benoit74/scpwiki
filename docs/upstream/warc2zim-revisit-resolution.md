@@ -66,17 +66,3 @@ Compare **normalised paths** rather than raw URLs when recording the target, so 
 self-reference is never recorded in the first place; and keep a visited-set guard in the loop,
 since a redacting rule can also produce a longer cycle. Worth having both: the failure mode is
 a silent hang.
-
-## Aside: which converter state actually grows with the corpus
-
-Raised because we were sizing a 25k-page branch, and our first estimate was wrong — peak RSS
-was 587 MiB over 89k records, and extrapolating that linearly is invalid, since most of it is
-per-record HTML rewriting that does not grow with corpus size.
-
-What does grow is `expected_zim_items` and `added_zim_items`, one `ZimPath` per processable
-record each, measured at ~120 B/entry excluding the retained string (~230 B/entry with it) —
-so together roughly 1 GB at 2.2M records. Both are used purely for membership testing (aside
-from `missing_zim_paths` reporting, which needs the values), so keying them by a fixed-width
-digest instead would cut that by about 3× if it ever becomes the constraint. Not needed for
-this fix — just noting where the ceiling is, and asking whether both sets are really necessary
-or whether one could be derived.
