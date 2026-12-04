@@ -125,3 +125,36 @@ custom_css = assets/scp-custom.css
 
 Regenerate with `python -m scpwiki.crom en --output data/seeds-en-phase4.jsonl`; the
 transformation above is not yet scripted, which it should be before Phase 5.
+
+## Blocking ads from a Zimfarm recipe
+
+`block_rules` is **one regex string**, not JSON. browsertrix's `BlockRule` constructor
+takes a string element as the URL regex with `type: "block"`:
+
+```js
+if (typeof data === "string") { this.url = new RegExp(data); this.type = "block"; }
+```
+
+zimit's `--blockRules` is a single-value string argument and the definition types it as a
+string, so a task gets exactly one rule — the two rules the phases used therefore have to be
+merged by alternation:
+
+```
+^https?://(([^/]+\.)?(scalibur\.io|confiant-integrations\.net|geoedge\.be|nitropay\.com|nitrocnct\.com|nit\.ro|btloader\.com|ad-delivery\.net|doubleclick\.net|inmobi\.com|adnxs\.com|amazon-adsystem\.com|casalemedia\.com|criteo\.com|pubmatic\.com|rubiconproject\.com|sharethrough\.com|openx\.net|3lift\.com|smartadserver\.com)(:\d+)?/|(?!scp-wiki\.wdfiles\.com)[^/]+\.wdfiles\.com/)
+```
+
+In the recipe JSON each backslash doubles, as JSON requires; in a UI field it is typed as
+above. Verified against the crawler's own `new RegExp` over 15 URLs: the ad hosts and
+foreign `*.wdfiles.com` stores block, while `scp-wiki.wdfiles.com`, the wiki itself,
+`d3g0gp89917ko0.cloudfront.net`, `interwiki.scpwiki.com`, `cdn.scpwiki.com` and Google
+Fonts all pass.
+
+Set `block_ads = true` as well. Honest caveat: Phase 2 enabled both and measured ad payload
+at 0.00%, so the contribution of each is not separated. What *is* measured is that zimit's
+image already appends `hosts.anudeep.me`'s list to `/etc/hosts`, that it ran, and that ads
+were still **21.2% of Phase 1's ZIM bytes** — so the `/etc/hosts` route alone is not enough,
+and the explicit rules cover the hosts actually seen.
+
+One thing to check on the worker: a value with no spaces is left unquoted in the recipe's
+`str_command`, and this regex contains `|` and `()`. That is only a problem if anything
+executes `str_command` through a shell rather than the `command` argv array.
