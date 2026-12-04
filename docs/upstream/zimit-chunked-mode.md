@@ -145,6 +145,95 @@ Two things learned the hard way here:
   left at the crawler's default. Note also that setting `behaviorTimeout` *below* its 90 s
   default is itself a way to provoke the very warning that marks a page partial.
 
+## What the change actually looks like
+
+Smaller than I expected, because three things already hold:
+
+- **The crawler is already a plain subprocess** (`zimit.py:1169`,
+  `subprocess.run(crawler_args)`). There is no container-in-container problem to solve
+  inside zimit — that only exists in my host-side prototype, which shells out to
+  `docker run` because it orchestrates from outside.
+- **`find_warc_dirs()` already returns many directories** and logs "combining pages from
+  all of them", globbing `collections/crawl-*/archive/`. Name each chunk's collection
+  `crawl-chunk-<id>` and the existing lookup finds them all, unchanged.
+- **`warc2zim` already accepts several WARC directories** as positional arguments.
+
+So the whole conversion half needs no changes. The diff is confined to replacing one
+`subprocess.run` with a loop:
+
+```python
+    else:
+        if known_args.chunk_size:
+            # Each chunk crawls into its own collection; everything downstream is
+            # unchanged, because find_warc_dirs() already combines them.
+            warc_files = run_chunked_crawl(
+                known_args, crawler_args, temp_root_dir, seeds
+            )
+        else:
+            logger.info(f"Running browsertrix-crawler crawl: {cmd_line}")
+            crawl = subprocess.run(crawler_args, check=False)
+            ...                      # existing soft-limit / error handling, untouched
+            warc_files = find_warc_dirs(temp_root_dir, known_args.collection)
+```
+
+and `run_chunked_crawl` is, in outline:
+
+```python
+def run_chunked_crawl(args, base_args, root, seeds) -> list[Path]:
+    store = ChunkStore(args.s3_url_with_credentials) if args.s3_url_with_credentials else None
+    for chunk in chunk_seeds(seeds, args.chunk_size):      # content-defined boundaries
+        if store and store.is_reusable(chunk):
+            store.download(chunk, root)                     # never crawled again
+            continue
+        if store and store.fetch_for_repair(chunk):
+            store.download(chunk, root, complete=False)     # keep its good pages
+        pending = chunk_state(root, chunk).get("incomplete_pages")
+        for attempt in range(args.chunk_retries + 1):
+            code = run_pass(base_args, root, chunk, seeds=pending or chunk.urls)
+            pending = find_incomplete_pages(root, chunk)    # from the crawler's own log
+            if code == 0 and not pending:
+                break
+            pending = repair_rounds(base_args, root, chunk, pending)
+        if store:
+            store.upload(chunk, root, incomplete_pages=pending)
+    return find_warc_dirs(root, collection=None)
+```
+
+### Flags: two new ones, and nothing to change between runs
+
+| flag | default | what it does |
+|---|---|---|
+| `--chunk-size N` | `0` (off) | seeds per chunk; `0` keeps today's single-crawl behaviour exactly |
+| `--s3-url-with-credentials` | unset | the chunk cache, in the form the other openZIM scrapers already use |
+
+Everything else — retries, repair rounds, chunk concurrency — gets a default and no flag,
+on the evidence that concurrency above 1 is a false economy (below).
+
+**The same command line must work on every run, with nothing toggled.** That falls out of
+the design rather than needing a `--resume`: state is discovered, not declared. A chunk is
+crawled only if neither the local working directory nor the bucket already has it, so run 1
+crawls everything and run N crawls what is left. There is no flag whose value differs
+between the first invocation and the last.
+
+One consequence worth being explicit about: on a Zimfarm worker the container is fresh each
+time, so the local working directory is gone and **the S3 cache is the only state that
+survives**. For a multi-day crawl it is therefore not optional.
+
+### Keeping site knowledge out of zimit
+
+Chunking wants a narrower scope per chunk — ours follows only *that chunk's* pages' offset
+chains, which is what stops a chunk pulling in the chains of pages nobody seeded. But
+offset chains are a Wikidot idea, and zimit should not know about them.
+
+A `{seeds}` placeholder in the existing scope regex covers it, substituted per chunk with
+that chunk's slugs:
+
+```
+--scopeIncludeRx '^https?://scp-wiki\.wikidot\.com/({seeds})/offset/[1-9][0-9]*/?$'
+```
+
+The site-specific part stays in the recipe; zimit only does the substitution.
+
 ## Observations a maintainer may care about
 
 - **Chunk size in seeds does not bound the work.** Link-following inflates it unpredictably:

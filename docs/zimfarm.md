@@ -2,7 +2,17 @@
 
 Notes toward running the full-branch crawl on Zimfarm rather than a personal server.
 
-## Blocker: the runner spawns sibling containers
+## Not a blocker after all: zimit already runs the crawler as a subprocess
+
+**Correction.** This file previously called the sibling-container problem a blocker for
+Zimfarm. It is not, for zimit: `zimit.py:1169` already invokes the crawler with
+`subprocess.run(crawler_args)` inside its own image. There is nothing to port.
+
+The problem is confined to *this repo's* prototype runner, which shells out to `docker run`
+per chunk because it orchestrates from the host. Moving the logic into zimit removes it by
+construction.
+
+## The prototype's own container problem
 
 `src/scpwiki/runner.py` crawls each chunk with `docker run … crawl`, because it
 orchestrates from the host. **Inside a Zimfarm task that cannot work**: the scraper *is*
