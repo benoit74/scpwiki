@@ -5,19 +5,27 @@ wiki. Implemented in `rules/rules.yaml` with tests.
 
 This is English-only on purpose, checked rather than assumed:
 
-- **French** (`fondationscp.wikidot.com`) has no alias. Its home page and four articles link
-  only to the canonical host for their own content. `fondationscp.net` does resolve and answer
-  `200`, but it serves a parking page (`Prochainement disponible`), so canonicalising it onto
-  the wiki's paths would be actively wrong.
+- **French** (`fondationscp.wikidot.com`) has no alias. Across six pages — home, `liste-fr`,
+  `scp-series`, `most-recently-created`, `system:recent-changes`, `canon-hub` — its own content
+  is referenced only as `fondationscp.wikidot.com` (107 links) and `fondationscp.wdfiles.com`
+  (30), with no `offset/` pager links at all. `fondationscp.net` resolves and answers `200`,
+  but serves one 2,998-byte parking page for every path from Squarespace IPs, so it is not an
+  alias and canonicalising it onto the wiki's paths would be actively wrong.
 - **Chinese** (`scp-wiki-cn.wikidot.com`) has `scpwikicn.com`, which **302-redirects** to it,
-  and no page we checked links to it at all. Even if one did, a redirect is enough: include the
-  alias in the crawl's scope and warc2zim turns the captured `302` into a ZIM redirect, so the
-  link resolves to the real entry. (`sigma9.scpwikicn.com`, which CN pages reference heavily,
-  is an asset CDN — also a scope matter, not a rule.)
+  but nothing links to it: not the home page, not four articles. There is no alias URL in the
+  content to canonicalise. (`sigma9.scpwikicn.com`, which CN pages reference heavily, is an
+  asset CDN — a scope matter, not a rule.)
 
-The English aliases need a rule precisely because they answer `200` instead of redirecting:
-the content is duplicated rather than pointed at, so there is no redirect for warc2zim to
-turn into anything.
+Worth being precise about why a redirect does not rescue this in general, since it is tempting
+to think it does. Widening the crawl's scope so the alias gets visited and its `302` captured
+only works if you are willing to crawl the alias host — and an enumerated crawl driven by a
+seed list and a restrictive scope regex deliberately is not. Those URLs are never requested, so
+no redirect record exists, and a link to one dangles exactly as it would for a `200`. Visiting
+them merely to discover they redirect would also be wasted page loads.
+
+That is the argument for fixing this with a fuzzy rule rather than with scope: the rule
+rewrites the link's path at conversion time, costing no requests at all. The English aliases
+need it because pages genuinely link to them; FR and CN do not, because nothing does.
 
 ## Problem
 
