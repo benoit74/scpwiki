@@ -209,28 +209,42 @@ every recipe including spidering ones, and should land first and independently.
 This issue is the rest: crawling a *known seed list* in resumable units, with an optional
 cache so a relaunched task does not redo finished work.
 
-### Should chunking be on by default?
+### Default: chunk whenever `seed_file` is passed, at 100 seeds per chunk
 
-Probably yes, because with a large default chunk size it is a **no-op for almost every
-existing recipe**: a site with fewer pages than the chunk size is a single chunk, which is
-byte-for-byte today's behaviour. Only large enumerated crawls get chunked, which is exactly
-where the benefit is.
+`seed_file` is itself the signal. Passing it means the operator enumerated the site, which
+means they care about completeness and probably have a corpus worth protecting — so the
+reliable path should be the default, not an opt-in.
 
-Measured costs when it does engage, with no S3 configured:
+The overhead is small enough that "the site is only 1,000 pages" is not a reason to skip it.
+Measured on the 27-chunk Phase 3 run:
 
 | cost | measured | effect |
 |---|---|---|
-| shared assets re-fetched | **once per chunk, not per page** (R0) | WARC volume and bandwidth only — `warc2zim` dedups by path, so the ZIM is unaffected |
-| browser start per chunk | seconds; 27 chunks for 1,000 pages | negligible |
-| extra crawler invocations | one per chunk | negligible |
+| browser start per chunk | 27 × ~8 s = 216 s | **1.2%** of 17,603 s of crawling |
+| shared chrome re-fetched once per chunk | ~68 MiB | **1.3%** of 5.1 GiB of WARCs, and **0%** of the ZIM — `warc2zim` dedups by path |
 
-And the benefits survive without S3: partial-capture repair, per-chunk retry, bounded work
-per unit, and resumability *within* a run.
+**~2.5% combined**, against losing an entire 1,000-page crawl to one failure at page 900.
+At 100 seeds per chunk that is 10 chunks for a 1,000-page site and 256 for the 25,513-page
+English branch; a site with fewer pages than one chunk is a single chunk, i.e. byte-for-byte
+today's behaviour.
 
-On whether a size knob is needed at all: I would keep one, because we have measurements from
-exactly one site and chunk size interacts with things we have not tested elsewhere — but it
-should rarely need setting, and `0` meaning "never chunk" is worth having as an escape hatch
-while that experience accumulates.
+A `--chunk-size` knob is still worth having, with `0` meaning "never chunk", purely because
+these measurements come from one site. It should rarely need setting.
+
+### Two caveats on defaulting it on
+
+**Land the `warc2zim` revisit fix first.** Chunking changes the order WARC records appear in,
+and that order is exactly what exposes
+[the revisit bug](warc2zim-revisit-resolution.md): a revisit whose target's response comes
+later is dropped with only a warning, losing the page. The bug is already reachable by any
+multi-worker crawl, but chunking by default would take it from latent to common. These two
+issues have a sequencing dependency even though they are otherwise independent.
+
+**The main page's chunk is load-bearing.** `warc2zim` aborts with
+`Unable to find WARC record for main page` if `seeds[0]` was not captured — we hit exactly
+that error. With chunking, 255 perfect chunks and one missing chunk holding the home page
+still yields no ZIM. That argues for treating the main page's chunk as a special case:
+verified early, or its seed included in a way that does not depend on one chunk succeeding.
 
 ### Getting the seed list in
 

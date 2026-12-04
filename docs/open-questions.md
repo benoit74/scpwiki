@@ -51,6 +51,13 @@ Phase 3 or the upstream drafts.
   URL, which zimit never interprets and only folds into the chunk cache key.
 - The upstream work is **two issues**: partial-capture repair (unconditional, no flags, no
   seed list — file first) and chunked crawling.
+- **Chunking defaults on whenever `seed_file` is passed, at 100 seeds per chunk.** Measured
+  overhead ~2.5% (1.2% browser starts, 1.3% WARC volume, 0% ZIM), against losing a whole
+  crawl to one late failure. `--chunk-size 0` disables it.
+- **Sequencing:** the `warc2zim` revisit fix must land before chunking defaults on, since
+  chunking reorders records and that is what exposes the silent page loss.
+- **Open:** with chunking, the chunk holding `seeds[0]` is load-bearing — `warc2zim` aborts
+  if the main page was not captured, so one bad chunk out of 256 can still mean no ZIM.
 
 ## 1. Licence for this repo
 
