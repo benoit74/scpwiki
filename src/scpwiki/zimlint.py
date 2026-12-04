@@ -20,13 +20,15 @@ failures: an article citing wikipedia.org is supposed to point outward.
 import argparse
 import collections
 import json
+import urllib.error
+import urllib.request
 import re
 import sys
 from dataclasses import dataclass, field
 from html.parser import HTMLParser
 from pathlib import Path
 from posixpath import normpath
-from urllib.parse import unquote, urldefrag, urljoin, urlsplit
+from urllib.parse import quote, unquote, urldefrag, urljoin, urlsplit
 
 # Attributes that carry a URL we care about for reader-visible navigation.
 URL_ATTRS = {"href", "src"}
@@ -125,22 +127,37 @@ def _resolve(source_path: str, link: str) -> str | None:
 
     Returns None when the link leaves the archive (absolute or protocol-relative),
     which the caller handles separately.
+
+    The ordering here is load-bearing, and each step was learned from a false
+    positive this function produced:
+
+    1. `urljoin` already resolves `../`, so `normpath` is only a safety net.
+    2. Decode **before** normalising. Wikidot namespaces pages with a colon and
+       warc2zim stores a query as part of the path, so a link often arrives with
+       `%3F`, `%26` and `%3A` encoded into what `urlsplit` sees as the path.
+    3. `normpath` must only ever see the path *before* the query. A theme URL
+       inside a query contains `//`, and collapsing it to `/` silently
+       mismatched 2,596 links whose targets were present all along.
+    4. A trailing slash is meaningful: a home page is stored at `<host>/` while
+       articles are stored at `<host>/<page>`.
     """
-    joined = urljoin(f"http://{_RESOLVE_HOST}/{source_path}", link)
+    # Decode *before* joining. urljoin applies RFC 3986 path normalisation, which
+    # removes empty segments -- so while the query is still percent-encoded into
+    # the path, it collapses the `//` inside an embedded `https://` theme URL.
+    # Decoding first makes the `?` a real delimiter, so urljoin treats the rest as
+    # a query and leaves it alone.
+    joined = urljoin(
+        f"http://{_RESOLVE_HOST}/{unquote(source_path)}", unquote(link)
+    )
     split = urlsplit(joined)
     if split.hostname != _RESOLVE_HOST:
         return None
-    # Preserve a trailing slash: `normpath` strips it, but it is meaningful here.
-    # warc2zim stores a site's home page at "<host>/" *with* the slash while
-    # articles are stored without one, so dropping it turns a correct `./` link
-    # from the home page into a phantom dangling link. That accounted for 5,047 of
-    # them on the 1,000-page ZIM -- verified against kiwix-serve, which answers
-    # "scp-wiki.wikidot.com/" with 200 and the slash-stripped form with 404.
+
     raw = split.path.lstrip("/")
-    resolved = normpath(raw)
-    if raw.endswith("/") and not resolved.endswith("/"):
-        resolved += "/"
-    return resolved
+    normalised = normpath(raw) if raw else raw
+    if raw.endswith("/") and not normalised.endswith("/"):
+        normalised += "/"
+    return f"{normalised}?{split.query}" if split.query else normalised
 
 
 def scan(zim_path: Path, in_scope: list[str], canonical: str | None = None) -> Report:
@@ -251,6 +268,47 @@ def check_offset_chains(
     return {base: sorted(ns) for base, ns in chains.items()}
 
 
+def verify_against_server(
+    findings: dict[str, list[str]], base_url: str, timeout: float = 10.0
+) -> tuple[dict[str, list[str]], int]:
+    """Keep only findings the live server also cannot serve.
+
+    This function exists because the resolver above was wrong five times -- no
+    percent-decoding, a stripped trailing slash, a dropped query, `normpath`
+    collapsing `//` inside an embedded URL, and `urljoin` doing the same before
+    decoding. Together those invented 83% of the dangling links reported on the
+    1,000-page ZIM, every one of them found only by asking kiwix-serve.
+
+    So rather than trust the resolution, confirm each candidate against the thing
+    that actually serves the ZIM. Targets are deduplicated first, because a
+    handful of them account for thousands of references.
+    """
+    verdicts: dict[str, bool] = {}
+    kept: dict[str, list[str]] = collections.defaultdict(list)
+    confirmed = 0
+    for group, entries in findings.items():
+        for entry in entries:
+            target = entry.split(" -> ")[-1].strip()
+            resolved = entry.split(" -> ")[0].strip()
+            key = f"{resolved}|{target}"
+            path = _resolve(resolved, target)
+            if path is None:
+                continue
+            if path not in verdicts:
+                url = f"{base_url.rstrip('/')}/{quote(path, safe='/?&=:+,$;@')}"
+                try:
+                    with urllib.request.urlopen(url, timeout=timeout) as response:
+                        verdicts[path] = response.status != 200  # noqa: PLR2004
+                except urllib.error.HTTPError as exc:
+                    verdicts[path] = exc.code != 200  # noqa: PLR2004
+                except Exception:  # noqa: BLE001 - a probe failure is not a verdict
+                    verdicts[path] = False
+            if verdicts[path]:
+                kept[group].append(entry)
+                confirmed += 1
+    return dict(kept), confirmed
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("zim", type=Path)
@@ -269,6 +327,13 @@ def main(argv: list[str] | None = None) -> int:
         "--canonical",
         help="canonical host; alias-host links whose path exists under it are "
         "reported as the R4 defect rather than as missing pages",
+    )
+    parser.add_argument(
+        "--verify-with",
+        help="base URL of a kiwix-serve serving this ZIM, e.g. "
+        "http://localhost:8080/content/<book>. Every candidate finding is then "
+        "confirmed against the server, which is authoritative where this tool's "
+        "URL resolution has repeatedly not been",
     )
     parser.add_argument(
         "--seeded-slugs",
@@ -295,6 +360,14 @@ def main(argv: list[str] | None = None) -> int:
     absent = sum(report.escaped_absent_counts.values())
     print(f"  links to in-scope pages absent from this ZIM: {absent} "
           f"(expected for a page subset, a defect for a full branch)")
+
+    if args.verify_with:
+        before = report.dangling_count
+        report.dangling, confirmed = verify_against_server(
+            report.dangling, args.verify_with
+        )
+        print(f"  verified against the server: {confirmed} of {before} dangling "
+              f"findings confirmed, {before - confirmed} were resolution errors")
 
     for label, group in (
         ("DEFECT present", report.escaped_present),

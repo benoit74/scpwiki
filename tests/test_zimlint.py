@@ -153,3 +153,41 @@ def test_resolution_preserves_a_meaningful_trailing_slash():
     # a link to a real page must not gain one
     assert _resolve("-/host/a/b.html", "c.html") == "-/host/a/c.html"
     assert _resolve("-/host/a/b.html", "../c") == "-/host/c"
+
+
+def test_resolution_keeps_the_query_string():
+    """warc2zim stores the query as part of the ZIM path, so it must be kept.
+
+    Dropping it reported every link to a URL with a query as dangling -- 2,596 on
+    the 1,000-page ZIM, all `styleFrame.html?...`, whose targets were present all
+    along.
+    """
+    assert _resolve("-/host/page", "other?a=1&b=2") == "-/host/other?a=1&b=2"
+    # a theme URL inside the query contains "//", which normpath would collapse,
+    # so normpath must only see the path component
+    link = "../interwiki.scpwiki.com/styleFrame.html?theme=https://cdn.x/y.css"
+    resolved = _resolve("-/scp-wiki.wikidot.com/scp-173", link)
+    assert resolved == (
+        "-/interwiki.scpwiki.com/styleFrame.html?theme=https://cdn.x/y.css"
+    )
+    assert "https:/cdn" not in resolved
+
+
+def test_resolution_survives_a_query_encoded_into_the_path():
+    """The fifth false positive this resolver produced.
+
+    warc2zim stores a query as part of the ZIM path, and links arrive with `%3F`,
+    `%26` and `%3A` encoded into what urlsplit sees as the path. normpath then
+    collapsed the `//` inside an embedded `https://` theme URL, mismatching 2,596
+    links whose targets were present all along.
+    """
+    link = (
+        "../interwiki.scpwiki.com/styleFrame.html"
+        "%3Fpriority=0%26theme=https%3A//cdn.scpwiki.com/theme/en/x.css"
+    )
+    resolved = _resolve("-/scp-wiki.wikidot.com/", link)
+    assert resolved == (
+        "-/interwiki.scpwiki.com/styleFrame.html"
+        "?priority=0&theme=https://cdn.scpwiki.com/theme/en/x.css"
+    )
+    assert "https:/cdn" not in resolved, "the // inside the query was collapsed"

@@ -99,28 +99,44 @@ seeds.
   that reached a URL. It is not a crawled page (the include regex requires digits); some JS
   built it and the browser fetched it, so it was captured as a *resource*. Harmless but ugly.
 
-**Dangling links: 28,767 reported, 7,475 real.** 74% of the original figure was invented by
-`zimlint`, in three separate resolver bugs, each verified against kiwix-serve rather than
-reasoned about:
+**Dangling links: 28,767 reported, 4,853 real.** **83% were invented by `zimlint`**, in five
+separate resolver bugs. Each was found only by asking kiwix-serve, never by reading the code:
 
-| | removed | cause |
+| | removed | bug |
 |---|---|---|
-| 28,767 → 12,392 | 16,375 | **no percent-decoding.** Wikidot namespaces with a colon and links are written `%3A`; kiwix-serve decodes before lookup, so `component:theme/1` and `component%3Atheme/1` both return 200 from the same ZIM |
-| 12,392 → 7,475 | 4,917 | **`normpath` stripping a meaningful trailing slash.** warc2zim stores a home page at `<host>/` but articles at `<host>/<page>`, so the slash distinguishes two entries. kiwix-serve answers `scp-wiki.wikidot.com/` with 200 and the stripped form with 404 |
+| 28,767 → 12,392 | 16,375 | no percent-decoding. kiwix-serve decodes before lookup, so `component:theme/1` and `component%3Atheme/1` are one entry |
+| 12,392 → 7,475 | 4,917 | `normpath` stripping a meaningful trailing slash. A home page is stored at `<host>/`, articles at `<host>/<page>` |
+| 7,475 → 4,864 | 2,611 | `urljoin` collapsing the `//` inside an embedded `https://` theme URL, because the query was still percent-encoded into the path when it ran |
+| 4,864 → 4,853 | 11 | residue, caught by server verification |
 
-The 7,475 that survive:
+The third of those is what the **`styleFrame` investigation** turned up. The hypothesis — that
+this phase's foreign-filestore block had stopped theme CSS being captured — was **wrong**. The
+targets were present all along; the resolver mangled them. Worth recording because the
+hypothesis was plausible and cost nothing to test, and testing it was the only way to know.
 
-| count | what | verdict |
-|---|---|---|
-| 2,639 | `local--iosicon/*` Apple touch icons | no browser fetches them, so never captured |
-| 2,596 | `styleFrame.html?…theme=<url>` variants | a theme whose CSS we did not capture — **the one item worth pursuing** |
-| 1,288 | `s.nitropay.com` | **intended**: ad rules block it, the HTML reference remains |
-| 687 | other | to characterise |
-| 265 | sandbox / other branches' file stores | **intended**: the foreign-filestore rule |
+### `zimlint` now verifies against the server
 
-So **1,553 are deliberate** and **2,639 are icons nothing requests**. The real question is
-`styleFrame`, and the leading suspicion is that it is self-inflicted by this phase's
-foreign-filestore block, since many theme URLs point at other branches' `wdfiles` hosts.
+Five bugs in one hand-rolled URL resolver is sufficient evidence that the approach was wrong.
+`--verify-with <base-url>` now confirms every candidate finding against a live `kiwix-serve`,
+deduplicating targets first. On this ZIM it confirmed 4,853 of 4,864 — so the resolver is
+finally sound, but it is no longer trusted on its own.
+
+This matters beyond convenience: `zimlint` exists to be the mechanical reviewer the previous
+SCP attempts lacked, and for three phases it was quietly the least reliable thing in the
+pipeline. Its validation harness (`experiments/zimlint-validation/`) only ever tested a
+synthetic site where every link was simple and relative.
+
+### What the 4,853 actually are
+
+| count | share | what | verdict |
+|---|---|---|---|
+| 2,639 | 54% | `local--iosicon/*` Apple touch icons | no browser fetches them, so never captured |
+| 1,288 | 27% | `s.nitropay.com` | **intended** — our ad rules |
+| 661 | 14% | remaining | to characterise |
+| 265 | 5% | sandbox / other branches' file stores | **intended** — the foreign-filestore rule |
+
+So **1,553 (32%) are deliberate**, **2,639 (54%) are icons nothing requests**, and the
+genuinely open question is **661 links, 14%** — on a ZIM of 210,810 checked links, i.e. 0.3%.
 
 ### On a trailing-slash redirect option
 

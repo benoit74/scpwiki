@@ -19,10 +19,15 @@ Phase 3 or the upstream drafts.
   real and unexercised: `scp-2998/` is a 404 and kiwix-serve does not normalise. If added it
   must work both ways, since one ZIM holds the home page at `<host>/` and articles at
   `<host>/<page>`.
-- **`styleFrame` theme variants: 2,596 dangling.** The one remaining item worth pursuing.
-  Possibly a side-effect of the new foreign-filestore block, since many theme URLs point at
-  other branches' `wdfiles` hosts — i.e. we may have blocked CSS that pages legitimately
-  need. Worth checking before Phase 4.
+- ~~`styleFrame` theme variants~~ — **investigated and withdrawn.** Not the foreign-filestore
+  block: it was a fifth `zimlint` resolver bug (`urljoin` collapsing `//` inside an embedded
+  theme URL). The targets were present all along.
+- **`zimlint` had five resolver bugs**, which invented 83% of the reported dangling links
+  (28,767 → 4,853). It now has `--verify-with` to confirm findings against a live
+  `kiwix-serve`, and should always be run that way. Its own validation harness only covered a
+  synthetic site with simple relative links, which is why none of this surfaced earlier.
+- **661 dangling links remain uncharacterised** (14% of 4,853; 0.3% of all links checked).
+  The rest are 2,639 Apple touch icons nothing fetches and 1,553 deliberate blocks.
 - **Sandbox *page* hosts still leak** (`scp-sandbox-3.wikidot.com`, 1 entry, 5 MB). The
   negative-lookahead rule covers `*.wdfiles.com` only.
 - **`warc2zim` peak memory extrapolates to ~10–15 GiB** for the full branch. Worth landing
