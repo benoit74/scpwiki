@@ -199,23 +199,15 @@ def run_chunked_crawl(args, base_args, root, seeds) -> list[Path]:
     return find_warc_dirs(root, collection=None)
 ```
 
-### Two proposals, not one — and only the second needs chunking
+### Scope: this is the second of two issues
 
-The most valuable thing found while building this does not need chunking at all, so it
-should be split out and turned on unconditionally:
+The most valuable finding from this work does not need chunking, so it is filed separately:
+**a crawl can exit 0 having captured pages incompletely**
+(`zimit-partial-capture-repair.md`). That needs no seed list, no flags and no S3, applies to
+every recipe including spidering ones, and should land first and independently.
 
-**(a) Detect and repair partially captured pages.** When a page outruns its load budget the
-crawler moves on, records it as crawled, and **exits 0**. Nothing says the capture was
-partial. Measured across two phases, **roughly 80% of chunks** contained at least one such
-page; on one page it silently cost 47 of 50 contributor avatars. The fix needs no seed list,
-no chunking and no S3: after the crawl, read the crawler's own log for
-`Page load timed out` / `Skipping behaviors for slow page`, then re-crawl just those pages
-with one worker and no link following, into the same collection. **This applies to every
-zimit recipe and should be default with no flag.**
-
-**(b) Chunked crawling.** This is the part that needs a seed list, and therefore cannot be
-universal: most recipes start from one seed and spider, where there is no list to chunk
-(see "When you cannot enumerate at all" above for what that would take).
+This issue is the rest: crawling a *known seed list* in resumable units, with an optional
+cache so a relaunched task does not redo finished work.
 
 ### Should chunking be on by default?
 
@@ -240,29 +232,49 @@ exactly one site and chunk size interacts with things we have not tested elsewhe
 should rarely need setting, and `0` meaning "never chunk" is worth having as an escape hatch
 while that experience accumulates.
 
-### Getting the seed list in: already possible, except from a private bucket
+### Getting the seed list in
 
-**Correction to an earlier draft of this document:** `offliner-definition.json` uses
-snake_case, and `seed_file`, `scope_include_rx` and `use_sitemap` are **already exposed**.
-Nothing needs adding. A recipe can set `seed_file` to a fixed HTTPS URL today, which also
-satisfies "no flag value changes between relaunches" — the URL is stable even as its content
-is refreshed, and content-defined chunking confines a refresh to the chunks that moved.
+`seed_file` is **already exposed** to Zimfarm (`offliner-definition.json` uses snake_case:
+`seed_file`, `scope_include_rx` and `use_sitemap` are all there). A recipe can set it to a
+fixed HTTPS URL today, which also satisfies "no flag value changes between relaunches" — the
+URL is stable even as its content is refreshed, and content-defined chunking confines a
+refresh to the chunks whose membership actually moved.
 
-The open problem is that our seed file naturally belongs in the **same bucket as the chunk
-cache**, which is not public. Three options:
+The one gap is that the seed file naturally belongs in the **same bucket as the chunk cache**,
+which is not public. Two routes are dead ends: `kiwixstorage.allow_public_downloads_on()` is
+bucket-wide, so it would expose every chunk WARC, and a presigned URL expires, so the flag
+value would have to change between relaunches.
 
-| option | verdict |
-|---|---|
-| make the object public | `kiwixstorage.allow_public_downloads_on()` is **bucket-wide**, so it would expose every chunk WARC too. No. |
-| a presigned URL | expires, so the flag value would have to change between relaunches. Breaks the constraint. No. |
-| **zimit fetches `seed_file` with the S3 credentials it already has** | clean: one credential, no expiry, stable flag value, nothing public |
+**Proposed: accept a full S3 URL, including host and bucket.**
 
-The third needs `seed_file` to accept a bucket-relative key or `s3://` form, resolved against
-the same `--s3-url-with-credentials` the chunk cache uses. Small, and it removes the need for
-any public hosting.
+```
+seed_file = https://s3.us-west-1.wasabisys.com/org-kiwix-zimit/chunk-cache/scp-wiki_en_all/seeds.jsonl
+```
 
-A zero-change alternative is a separate small public bucket holding only seed files. That
-works today and may be preferable if adding S3 awareness to `seed_file` is unwelcome.
+One form covers both cases:
+
+- **public bucket** — a plain HTTPS GET, exactly what `download_file()` already does, no
+  credentials needed and nothing new;
+- **private bucket** — when `--s3-url-with-credentials` is also passed *and its endpoint and
+  bucket match the seed-file URL*, sign the request with those credentials.
+
+The match condition is the important part, and it is a security property rather than a
+convenience: zimit must never send S3 credentials to a host the operator did not configure
+them for. Signing only when endpoint **and** bucket agree makes that impossible, and both
+path-style (`<endpoint>/<bucket>/<key>`) and virtual-hosted-style
+(`<bucket>.<endpoint>/<key>`) URLs should be recognised.
+
+```python
+def fetch_seed_file(url: str, dest: Path, s3_url: str | None) -> None:
+    """Download the seed list, signing only if it is the configured bucket."""
+    bucket_key = _match_configured_bucket(url, s3_url)   # None unless endpoint+bucket agree
+    if bucket_key is None:
+        download_file(url, dest)                          # existing plain path
+        return
+    KiwixStorage(s3_url).download_file(bucket_key, dest)
+```
+
+No new scheme, no expiry, one stable flag value, and nothing public.
 
 ### One opaque field in the seed format
 

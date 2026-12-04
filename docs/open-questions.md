@@ -36,18 +36,21 @@ Phase 3 or the upstream drafts.
 - **Phase 4 concurrency: `--parallel 1`** (decided). At 3 there were zero crawler failures
   but ~4× the partial captures; the repair passes cost more than the parallelism saves.
 
-## 0b. Zimfarm cannot pass a seed list today
+## 0b. Settled: how the seed list reaches a Zimfarm task
 
-`seedFile` is **not exposed in `offliner-definition.json`** — of 73 flags, `seeds` is there
-but `seedFile`, `scopeIncludeRx`, `collection` and `useSitemap` are not. A recipe can
-therefore only pass `seeds` as a comma-separated string, which is 1.70 MiB for the English
-branch. Exposing `seedFile` is the enabling change for Phase 4 and is independent of
-chunking.
-
-Also: `seedFile` is one URL per line, so it cannot carry the per-seed revision the chunk
-cache keys on. Proposal is one optional JSONL form with an opaque `version` field that zimit
-never interprets. Confirmed that a Zimfarm task may be relaunched freely, so the only
-constraint is that no flag value changes between runs — which a fixed seed-file URL satisfies.
+- `seed_file`, `scope_include_rx` and `use_sitemap` are **already exposed** —
+  `offliner-definition.json` uses snake_case and an earlier note here wrongly claimed they
+  were missing. Nothing needs adding.
+- A Zimfarm task **may be relaunched freely**, so the only constraint is that no flag value
+  changes between runs. A fixed `seed_file` URL satisfies that.
+- `seed_file` should accept a **full S3 URL including host and bucket**: a plain GET on a
+  public bucket, signed with `--s3-url-with-credentials` when that URL's endpoint *and*
+  bucket match. Signing only on a match is what stops credentials reaching a host they were
+  not configured for.
+- `seed_file` should also accept an **optional JSONL** form carrying an opaque `version` per
+  URL, which zimit never interprets and only folds into the chunk cache key.
+- The upstream work is **two issues**: partial-capture repair (unconditional, no flags, no
+  seed list — file first) and chunked crawling.
 
 ## 1. Licence for this repo
 
