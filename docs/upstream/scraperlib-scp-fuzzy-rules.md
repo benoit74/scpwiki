@@ -1,7 +1,13 @@
 # [python-scraperlib] A fuzzy rule canonicalising the SCP wiki's alias hosts
 
-Driver: [zim-requests#402](https://github.com/openzim/zim-requests/issues/402), plus #1829 (FR)
-and #1830 (CN). Implemented in `rules/rules.yaml` with tests.
+Driver: [zim-requests#402](https://github.com/openzim/zim-requests/issues/402), the English SCP
+wiki. Implemented in `rules/rules.yaml` with tests.
+
+This is English-only on purpose. The other branches do not have the problem: the French wiki
+(`fondationscp.wikidot.com`) has no alias host at all, and the Chinese one
+(`scp-wiki-cn.wikidot.com`) has `scpwikicn.com`, which **302-redirects** to it — an ordinary
+redirect warc2zim already handles. The English aliases need a rule precisely because they
+answer `200` instead of redirecting.
 
 ## Problem
 
@@ -40,6 +46,14 @@ Two deliberate choices:
 
 Rebuilding the same ZIM with the rule: escaped cross-host links **30 → 0**, article count
 unchanged, and no effect on any non-SCP host.
+
+One caveat on the host list, found while re-checking: as of 2026-12-04 only `scpwiki.com` and
+the canonical host still answer `200` — `www.scpwiki.com` and `www.scp-wiki.net` now `301` to
+`scpwiki.com`. The crawl evidence above is from 2026-12-03, so part of the alternation is
+currently redundant. It is harmless (a rewritten redirect source collapses onto the canonical
+path, and warc2zim skips the resulting self-redirect) and it guards against the aliases
+flipping back, which is how they behaved when crawled — but a maintainer may reasonably prefer
+to narrow it to `scpwiki.com`.
 
 ## Rejected: a rule for the interwiki frame
 
