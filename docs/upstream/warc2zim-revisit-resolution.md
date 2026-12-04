@@ -61,9 +61,6 @@ URL carries `pagename`, a rule drops it, and a revisit for page A's frame referr
 frame then collapses onto a single path. With that rule active, 133 of 253 revisit pairs in a
 100-page crawl had distinct raw URLs normalising to one path.
 
-Percent-encoding alone can do it too — `theme:redtape/1` and `theme%3Aredtape/1` normalise
-identically — though every instance we actually observed came from the fuzzy rule.
-
 ### Fix
 
 Compare **normalised paths** rather than raw URLs when recording the target, so the

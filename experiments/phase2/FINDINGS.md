@@ -82,8 +82,12 @@ ZimPath.** Two causes, and only one is ours:
 
 - our `scp_interwiki_frame` fuzzy rule drops `pagename`, so
   `…pagename=scp-5753` → `…pagename=scp-539` collapses;
-- **`local--code/theme:redtape/1` vs `theme%3Aredtape/1` collapses on percent-encoding
-  alone** — no rule involved, so vanilla crawls can hit this too.
+- ~~`local--code/theme:redtape/1` vs `theme%3Aredtape/1` collapses on percent-encoding
+  alone~~ — **wrong, corrected later**: those two normalise to *different* paths (the
+  `local--code/` prefix differs). Percent-encoding does collapse `theme:redtape/1` and
+  `theme%3Aredtape/1`, but per RFC 3986 §6.2.2.2 those are the *same* resource, so that
+  merge is deduplication working as specified, not redaction. The fuzzy rule is the only
+  real cause here.
 
 Patched with a visited-set guard (`warc2zim` branch `revisit-cycle-guard`). The deeper fix
 is to compare normalised paths when recording the target.
