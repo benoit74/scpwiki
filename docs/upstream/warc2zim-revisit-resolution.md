@@ -1,37 +1,42 @@
-# [warc2zim] Revisit records are dropped when their target's response comes later, losing pages
+# [warc2zim] Revisit records are dropped when their target's response is read later, losing pages
 
 Found while working on the SCP wiki ([zim-requests#402](https://github.com/openzim/zim-requests/issues/402)).
+Two related problems in revisit resolution; both have a fix and a regression test ready.
 
 ## 1. Silent page loss
 
-`response_locations` is populated only in the main pass (`converter.py:1090`), but
+`response_locations` is populated during the main record pass (`converter.py:1106`), but
 `resolve_revisit_payload` reads it during that same pass. A revisit encountered **before** its
-target's response therefore cannot be resolved, and the record is discarded with a `warning` —
-the page never reaches the ZIM, and the conversion exits 0.
+target's response therefore cannot be resolved, the record is dropped with a `warning`, the
+page never reaches the ZIM — and the conversion exits 0.
 
 **Any crawl with `--workers > 1` is exposed.** Each worker writes its own WARC file while the
 dedup index is shared, so worker B can write a revisit against a digest worker A has registered
 but not yet flushed:
 
 ```
--0.warc.gz  revisit   /scp-6000/offset/3 -> /scp-6000/offset/4   18:19:55.433Z
--1.warc.gz  response  /scp-6000/offset/4                         18:19:55.531Z
+crawl-0.warc.gz  revisit   /scp-6000/offset/3 -> /scp-6000/offset/4   18:19:55.433Z
+crawl-1.warc.gz  response  /scp-6000/offset/4                         18:19:55.531Z
 ```
 
-warc2zim reads files in order, meets `-0` first, and drops offset/3. A single-chunk 2-worker
-crawl showed 9 unresolvable revisits; a multi-chunk crawl of the same site lost an article page.
+98 ms apart, in different files. warc2zim reads files in order, meets `crawl-0` first, and drops
+offset/3 — the article's pagination chain came out as `[1, 2, 4]`.
 
-### Suggested fix
+### Fix
 
-`gather_information_from_warc()` already walks every record and computes `zim_path` for
-responses, so it can record response locations up front and prune to `revisit_target_paths` at
-the end of that pass. On the same WARCs: unresolvable revisits 9 → 0, and the affected chain
-went from `[1, 2, 4]` to `[1, 2, 3, 4]`.
+Defer the revisits that fail to resolve, and retry them once the record loop is over. By then
+`response_locations` and `revisit_targets` are both complete, and the creator is still open.
 
-Caveat: that buffers a location per processable response, so peak memory scales with response
-count (~587 MiB at 89k records; ~10–15 GiB extrapolated to 2.2M). Deferring only the revisits
-that *failed* to a second pass would be memory-optimal and is probably the better shape — happy
-to implement it that way.
+This needs no extra pass over the WARCs and no new per-response state: the deferred list holds
+**two `ZimPath`s per out-of-order revisit** (9 of them in the crawl above). `response_locations`
+itself is already bounded to `revisit_target_paths`, which the gather pass knows in full before
+the main pass starts, so every revisit target's location is guaranteed to be recorded by the end
+of the loop.
+
+The alternative — recording response locations up front in `gather_information_from_warc()` —
+also works and is a smaller diff, but it buffers a location for every processable response,
+which is the one thing worth avoiding here (measured ~300 B/entry, so ~0.6 GB on a 2.2M-record
+corpus).
 
 ## 2. `resolve_revisit_payload` can loop forever
 
@@ -43,16 +48,39 @@ while current not in self.response_locations:
     current = next_target
 ```
 
-No visited set. `revisit_targets` is keyed by `ZimPath`, but the self-reference guard in
-`add_items_for_warc_record` compares **raw URLs** — so two URLs that normalisation collapses
-record a path as its own revisit target and this spins at 100% CPU with no output.
+No visited set, and the self-reference guard in `add_items_for_warc_record` compares **raw
+URLs** (`refers_to_uri == url`) while `revisit_targets` is keyed by `ZimPath`. So whenever a
+revisit and its target normalise to one path, that path is recorded as its own revisit target
+and this spins at 100% CPU with no output — a build that never finishes and never says why.
+We hit it reproducibly at the same record, twice.
 
-Reachable without any fuzzy rule: `local--code/theme:redtape/1` and `theme%3Aredtape/1`
-collapse on percent-encoding alone. In one 100-page crawl, 133 of 253 revisit pairs had
-distinct raw URLs normalising to a single path.
+**The underlying issue is fuzzy rules that redact information.** A rule which drops a query
+parameter makes genuinely different resources share one ZIM path, so a revisit chain is not
+guaranteed to be acyclic. Ours is a case in point: the SCP wiki embeds a per-page iframe whose
+URL carries `pagename`, a rule drops it, and a revisit for page A's frame referring to page B's
+frame then collapses onto a single path. With that rule active, 133 of 253 revisit pairs in a
+100-page crawl had distinct raw URLs normalising to one path.
 
-Fixing (1) makes this unreachable in practice, but a visited-set guard is worth keeping since
-the failure mode is a silent hang. Comparing normalised paths rather than raw URLs would also
-stop the self-reference being recorded at all.
+Percent-encoding alone can do it too — `theme:redtape/1` and `theme%3Aredtape/1` normalise
+identically — though every instance we actually observed came from the fuzzy rule.
 
-Branch with both fixes: https://github.com/benoit74/scpwiki (see `docs/upstream/`).
+### Fix
+
+Compare **normalised paths** rather than raw URLs when recording the target, so the
+self-reference is never recorded in the first place; and keep a visited-set guard in the loop,
+since a redacting rule can also produce a longer cycle. Worth having both: the failure mode is
+a silent hang.
+
+## Aside: which converter state actually grows with the corpus
+
+Raised because we were sizing a 25k-page branch, and our first estimate was wrong — peak RSS
+was 587 MiB over 89k records, and extrapolating that linearly is invalid, since most of it is
+per-record HTML rewriting that does not grow with corpus size.
+
+What does grow is `expected_zim_items` and `added_zim_items`, one `ZimPath` per processable
+record each, measured at ~120 B/entry excluding the retained string (~230 B/entry with it) —
+so together roughly 1 GB at 2.2M records. Both are used purely for membership testing (aside
+from `missing_zim_paths` reporting, which needs the values), so keying them by a fixed-width
+digest instead would cut that by about 3× if it ever becomes the constraint. Not needed for
+this fix — just noting where the ceiling is, and asking whether both sets are really necessary
+or whether one could be derived.
