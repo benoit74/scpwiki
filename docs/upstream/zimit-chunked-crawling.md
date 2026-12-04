@@ -1,7 +1,6 @@
 # [zimit] Crawl a seed list in chunks, so a failure does not cost the whole crawl
 
-> Filed as https://github.com/openzim/zimit/issues/627
-
+> Filed as https://github.com/openzim/zimit/issues/627, PR https://github.com/openzim/zimit/pull/631
 Driver: the SCP wiki ([zim-requests#402](https://github.com/openzim/zim-requests/issues/402)),
 ~25,500 pages and five years of failed attempts. Same shape as
 [#333](https://github.com/openzim/zimit/issues/333) and

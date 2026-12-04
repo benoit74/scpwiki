@@ -1,7 +1,6 @@
 # [zimit] A large seed list is expanded into argv and will fail with E2BIG
 
-> Filed as https://github.com/openzim/zimit/issues/626
-
+> Filed as https://github.com/openzim/zimit/issues/626, PR https://github.com/openzim/zimit/pull/629
 Found while preparing a ~25,500-page crawl of the SCP wiki
 ([zim-requests#402](https://github.com/openzim/zim-requests/issues/402)).
 

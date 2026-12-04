@@ -1,7 +1,6 @@
 # [python-scraperlib] A fuzzy rule canonicalising the SCP wiki's alias hosts
 
-> Filed as https://github.com/openzim/python-scraperlib/issues/423, PR https://github.com/openzim/python-scraperlib/pull/424
-
+> Filed as https://github.com/openzim/python-scraperlib/issues/423, PR https://github.com/openzim/python-scraperlib/pull/424 — **merged**
 Driver: [zim-requests#402](https://github.com/openzim/zim-requests/issues/402), the English SCP
 wiki. Implemented in `rules/rules.yaml` with tests.
 
