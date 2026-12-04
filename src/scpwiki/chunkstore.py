@@ -277,5 +277,18 @@ class ChunkStore:
                         Path(target).resolve().is_relative_to(dest_dir.resolve())
                     ):
                         raise ValueError(f"unsafe path in chunk bundle: {member.name}")
-                archive.extractall(dest_dir, filter="data")  # noqa: S202 - paths checked
+                # Extract only what is missing. The crawler runs as root inside a
+                # container, so WARCs already on disk are root-owned and
+                # overwriting them raises PermissionError -- which previously
+                # escaped into the thread pool and would have killed the run.
+                # Skipping them is also correct: a chunk's WARCs are append-only
+                # artifacts, so a file of the same name is the same file.
+                members = [
+                    member
+                    for member in archive.getmembers()
+                    if not (dest_dir / member.name).exists()
+                ]
+                archive.extractall(  # noqa: S202 - paths checked above
+                    dest_dir, members=members, filter="data"
+                )
         return True

@@ -53,7 +53,7 @@ The chunking mechanism carries no SCP knowledge and is a candidate answer to
 | 0 — groundwork | done: enumeration, content-defined chunking, `zimlint`, S3 layer |
 | 1 — 10 pages | done: all five offset chains captured complete |
 | 2 — 100 pages | done: ads 21.2% → 0% of bytes, 0 link defects, S3 round trip verified |
-| 3 — 1,000 pages | in progress |
+| 3 — 1,000 pages | done: 27/27 chunks, 0 gaps in offset chains, 36.6 GiB projected for the full branch |
 | 4 — full branch | not started |
 | 5 — FR and CN | not started |
 

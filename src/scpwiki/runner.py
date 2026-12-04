@@ -14,6 +14,7 @@ restarting.
 import argparse
 import collections
 import json
+import os
 import re
 import subprocess
 import sys
@@ -128,6 +129,52 @@ def publish_chunk(
     print(f"    uploaded {state} chunk -> {key}", flush=True)
 
 
+def _reclaim_ownership(work: Path, image: str) -> None:
+    """Give the working tree back to the host user after a container run.
+
+    The crawler runs as root in its container, so everything it creates --
+    including the collection directories themselves -- is root-owned. The host
+    side then cannot write there at all, which is not merely a failure to
+    overwrite: restoring a chunk from S3 could not even create a new file in
+    the directory.
+
+    This whole problem disappears once the crawler is invoked as a subprocess
+    inside one image rather than via `docker run` (see docs/zimfarm.md), which is
+    required for Zimfarm anyway. Until then, hand ownership back explicitly.
+    """
+    subprocess.run(  # noqa: S603
+        [
+            "docker", "run", "--rm", "-v", f"{work}:/crawls",
+            "--entrypoint", "chown", image,
+            "-R", f"{os.getuid()}:{os.getgid()}", "/crawls",
+        ],
+        check=False,
+        capture_output=True,
+    )
+
+
+def _clear_browser_locks(work: Path, collection: str) -> None:
+    """Remove a killed container's browser-profile locks.
+
+    The browser writes SingletonLock/SingletonCookie/SingletonSocket into the
+    collection's profile directory and records the owning host. A container that
+    is killed rather than stopped leaves them behind naming a container id that no
+    longer exists, so the browser refuses to start -- "the profile appears to be in
+    use by another process on another computer" -- and *every* later pass on that
+    chunk fails instantly with exit 1.
+
+    Since the whole point of chunks is that an interrupted run can be resumed, a
+    kill must not be able to poison one permanently.
+    """
+    profile_dir = work / "collections" / collection / "profile"
+    for name in ("SingletonLock", "SingletonCookie", "SingletonSocket"):
+        for stale in profile_dir.glob(f"**/{name}"):
+            try:
+                stale.unlink()
+            except OSError:
+                pass
+
+
 def _run_pass(
     profile: Profile,
     work: Path,
@@ -152,6 +199,7 @@ def _run_pass(
     config_path = work / f"{collection}.{tag}.yaml"
     config_path.write_text(yaml.safe_dump(config, sort_keys=False, width=200))
 
+    _clear_browser_locks(work, collection)
     before = _log_files(work, collection)
     started = time.monotonic()
     result = subprocess.run(  # noqa: S603
@@ -168,6 +216,7 @@ def _run_pass(
         text=True,
     )
     (work / f"{collection}.{tag}.log").write_text(result.stdout + result.stderr)
+    _reclaim_ownership(work, image)
     new_logs = _log_files(work, collection) - before
     return result.returncode, time.monotonic() - started, find_incomplete_pages(new_logs)
 
@@ -324,7 +373,12 @@ def process_chunk(ctx: RunContext, index: int, chunk: Chunk) -> str:
               flush=True)
 
     status = "failed"
-    attempts = record.get("attempts", 0)
+    # Attempts are counted per run, not carried across runs. Inheriting them means
+    # a chunk that exhausted its budget on a transient problem -- a stale browser
+    # lock left by a killed container, say -- is skipped by every later run and
+    # stays failed forever, which defeats the point of a resumable design. Re-running
+    # is a deliberate act, so it gets a fresh budget.
+    attempts = 0
     while attempts <= args.retries:
         attempts += 1
         # Say what this attempt will actually crawl, not the chunk's size: a
@@ -369,7 +423,14 @@ def process_chunk(ctx: RunContext, index: int, chunk: Chunk) -> str:
               f"-> {status}{detail}", flush=True)
         if status in ("done", "incomplete"):
             publish_chunk(store, chunk, args.work, ctx.record_for(chunk))
-        if status == "done":
+        if status in ("done", "incomplete"):
+            # Stop on `incomplete` too. Repair has already had its rounds on the
+            # pages that need it, and the retry loop would otherwise fall through
+            # to a *full* re-crawl of the chunk -- discarding every good capture
+            # to chase two pages, which is both wasteful and unlikely to converge
+            # since the stalls belong to the site. The partial pages are recorded,
+            # so a later run repairs exactly those. Only a crawler error (`failed`)
+            # is worth another attempt.
             break
     return status
 
@@ -476,7 +537,19 @@ def main(argv: list[str] | None = None) -> int:
                 for i, c in enumerate(chunks, 1)
             }
             for future in as_completed(futures):
-                future.result()
+                failed_chunk = futures[future]
+                try:
+                    future.result()
+                except Exception as exc:  # noqa: BLE001
+                    # A run of this length must not die because one chunk threw.
+                    # Record it and carry on: the chunk keeps whatever it captured
+                    # and a later run picks it up.
+                    print(f"  ! chunk {failed_chunk.chunk_id} raised: {exc!r}",
+                          flush=True)
+                    ctx.commit(failed_chunk, {
+                        **asdict(failed_chunk), **ctx.record_for(failed_chunk),
+                        "status": "failed", "error": repr(exc)[:300],
+                    })
     else:
         for index, chunk in enumerate(chunks, 1):
             process_chunk(ctx, index, chunk)

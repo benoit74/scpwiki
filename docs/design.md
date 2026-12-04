@@ -739,7 +739,7 @@ Exit criteria:
 8. WARC volume vs. ZIM size ratio measured, so Phase 4's disk and bucket budget is known.
 9. First `zimcheck -A` pass; favicon verified in `kiwix-serve`.
 
-### Phase 3 — 1000 pages: operational realism
+### Phase 3 — 1000 pages: operational realism **(done 2026-12-04)**
 
 K=100 → ~10 chunks, chunk parallelism enabled. This phase validates the *process* more
 than the output.

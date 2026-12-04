@@ -160,3 +160,49 @@ def test_read_restored_record_tolerates_a_missing_or_corrupt_bundle(tmp_path):
     archive.mkdir(parents=True)
     (archive.parent / "chunk.json").write_text("{not json")
     assert read_restored_record(tmp_path, CHUNK) == {}
+
+
+def test_an_incomplete_chunk_is_not_re_crawled_in_full(monkeypatch, tmp_path):
+    """Exhausting repair rounds must not fall through to a whole-chunk re-crawl.
+
+    Observed in Phase 3: a chunk reported `incomplete, repaired 7, 2 still
+    partial` and the retry loop then started an 89-page main pass, which is how
+    one chunk consumed 5,131s. The partial pages are recorded, so a later run
+    repairs exactly those.
+    """
+    stubborn = sorted(SLOW)[:1]
+    calls, runner = _record_passes(
+        monkeypatch,
+        # main flags 2, repair round 1 fixes one, round 2 fixes nothing
+        [(0, 100.0, SLOW), (0, 30.0, set(stubborn)), (0, 30.0, set(stubborn))],
+    )
+    outcome = runner.crawl_chunk(
+        EN, CHUNK, tmp_path, "img", workers=2, slugs=SLUGS, repair_rounds=2
+    )
+    assert outcome["incomplete_pages"] == stubborn
+    # main + 2 repair rounds and nothing more: no second main pass.
+    assert len(calls) == 3
+    assert [c["tag"].startswith("main") for c in calls] == [True, False, False]
+
+
+def test_a_crawler_error_still_retries(monkeypatch, tmp_path):
+    """`failed` is different from `incomplete` and is worth another attempt."""
+    calls, runner = _record_passes(monkeypatch, [(1, 5.0, set()), (0, 90.0, set())])
+    import scpwiki.runner as runner_mod
+
+    ctx = runner_mod.RunContext(
+        profile=EN, args=_args(tmp_path), store=None, slugs=SLUGS,
+        manifest={"chunks": {}}, total=1,
+    )
+    status = runner_mod.process_chunk(ctx, 1, CHUNK)
+    assert status == "done"
+    assert len(calls) == 2, "a non-zero exit should be retried"
+
+
+def _args(tmp_path):
+    import argparse
+
+    return argparse.Namespace(
+        work=tmp_path, image="img", workers=2, retries=2, repair_rounds=2,
+        allow_incomplete=False,
+    )
