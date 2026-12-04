@@ -12,7 +12,7 @@ from urllib.parse import urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from scpwiki.zimlint import LinkExtractor, _resolve  # noqa: E402
+from scpwiki.zimlint import LinkExtractor  # noqa: E402
 
 IN_SCOPE = ("scp-wiki.wikidot.com", "localhost")
 
@@ -21,17 +21,6 @@ def _is_in_scope(url: str) -> bool:
     """Mirror of the scope test in `scan`, which is what regressed."""
     host = urlsplit(url).hostname or ""
     return any(host == s or host.endswith("." + s) for s in IN_SCOPE)
-
-
-def test_resolves_sibling_and_parent_links():
-    assert _resolve("-/localhost/page-001.html", "img-001.png") == "-/localhost/img-001.png"
-    assert _resolve("-/host/a/b.html", "../c.html") == "-/host/c.html"
-    assert _resolve("-/host/a/b.html", "/d.html") == "d.html"
-
-
-def test_rejects_absolute_and_foreign_scheme_links():
-    assert _resolve("-/localhost/x.html", "https://example.com/y") is None
-    assert _resolve("-/localhost/x.html", "//example.com/y") is None
 
 
 def test_in_scope_matching_ignores_the_port():
@@ -122,72 +111,18 @@ def test_chain_check_ignores_pages_that_were_not_seeded(monkeypatch):
     assert set(filtered) == {"scp-wiki.wikidot.com/scp-2998"}
 
 
-def test_percent_encoded_paths_compare_equal_to_their_decoded_entry():
-    """kiwix-serve decodes before lookup, so zimlint must too.
 
-    Wikidot namespaces pages with a colon and links are often written with `%3A`.
-    Both `component:theme/1` and `component%3Atheme/1` return HTTP 200 from the
-    same ZIM, so comparing raw strings invented dangling links -- most of the
-    28,767 reported on the 1,000-page ZIM.
+
+def test_zim_path_includes_the_query_string():
+    """warc2zim stores `page?x=1` as a different entry from `page`.
+
+    Omitting the query made the escaped-link check claim a target was present
+    when the entry it matched was a different page.
     """
-    from scpwiki.zimlint import decode_path
+    from scpwiki.zimlint import zim_path_for
 
-    assert decode_path("-/host/local--code/component%3Atheme/1") == (
-        "-/host/local--code/component:theme/1"
+    assert zim_path_for("h", "/scp-255") == "-/h/scp-255"
+    assert zim_path_for("h", "/scp-255", "theme_url=/x.css") == (
+        "-/h/scp-255?theme_url=/x.css"
     )
-    assert decode_path("-/host/a%20b.png") == "-/host/a b.png"
-    # already-decoded paths are unchanged, so the comparison is symmetric
-    assert decode_path("-/host/component:theme/1") == "-/host/component:theme/1"
-
-
-def test_resolution_preserves_a_meaningful_trailing_slash():
-    """warc2zim stores a home page at "<host>/" but articles at "<host>/<page>".
-
-    So a trailing slash distinguishes two different entries, and normpath
-    stripping it turned every `./` link from a home page into a phantom dangling
-    link -- 5,047 of them on the 1,000-page ZIM. kiwix-serve answers
-    "scp-wiki.wikidot.com/" with 200 and "scp-wiki.wikidot.com" with 404.
-    """
-    assert _resolve("-/scp-wiki.wikidot.com/", "./") == "-/scp-wiki.wikidot.com/"
-    assert _resolve("-/host/a/b.html", "../") == "-/host/"
-    # a link to a real page must not gain one
-    assert _resolve("-/host/a/b.html", "c.html") == "-/host/a/c.html"
-    assert _resolve("-/host/a/b.html", "../c") == "-/host/c"
-
-
-def test_resolution_keeps_the_query_string():
-    """warc2zim stores the query as part of the ZIM path, so it must be kept.
-
-    Dropping it reported every link to a URL with a query as dangling -- 2,596 on
-    the 1,000-page ZIM, all `styleFrame.html?...`, whose targets were present all
-    along.
-    """
-    assert _resolve("-/host/page", "other?a=1&b=2") == "-/host/other?a=1&b=2"
-    # a theme URL inside the query contains "//", which normpath would collapse,
-    # so normpath must only see the path component
-    link = "../interwiki.scpwiki.com/styleFrame.html?theme=https://cdn.x/y.css"
-    resolved = _resolve("-/scp-wiki.wikidot.com/scp-173", link)
-    assert resolved == (
-        "-/interwiki.scpwiki.com/styleFrame.html?theme=https://cdn.x/y.css"
-    )
-    assert "https:/cdn" not in resolved
-
-
-def test_resolution_survives_a_query_encoded_into_the_path():
-    """The fifth false positive this resolver produced.
-
-    warc2zim stores a query as part of the ZIM path, and links arrive with `%3F`,
-    `%26` and `%3A` encoded into what urlsplit sees as the path. normpath then
-    collapsed the `//` inside an embedded `https://` theme URL, mismatching 2,596
-    links whose targets were present all along.
-    """
-    link = (
-        "../interwiki.scpwiki.com/styleFrame.html"
-        "%3Fpriority=0%26theme=https%3A//cdn.scpwiki.com/theme/en/x.css"
-    )
-    resolved = _resolve("-/scp-wiki.wikidot.com/", link)
-    assert resolved == (
-        "-/interwiki.scpwiki.com/styleFrame.html"
-        "?priority=0&theme=https://cdn.scpwiki.com/theme/en/x.css"
-    )
-    assert "https:/cdn" not in resolved, "the // inside the query was collapsed"
+    assert zim_path_for("h", "/scp-255") != zim_path_for("h", "/scp-255", "a=1")

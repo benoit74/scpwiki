@@ -813,37 +813,35 @@ What I will do each time you hand me a ZIM. Mechanical first, eyeballs last — 
 previous attempts were reviewed by clicking around, which is how "links go out to
 wikidot" survived several rounds.
 
-### 7.1 `zimlint` — link integrity scan (build this in Phase 0)
+### 7.1 `zimcheck` is the reviewer; `zimlint` is a narrow supplement
 
-The single most valuable tool here, because it mechanically detects *exactly* the defect
-that killed every previous attempt. For every HTML entry in the ZIM: extract every
-`href`/`src`, resolve it against the ZIM's own entry paths, and report the share that
-does not resolve, grouped by target host and by source page.
+**Run `zimcheck -A` first, and treat it as the gate.** It owns dangling links
+(`--url_internal`), external URLs, redundancy, integrity, metadata, favicon, main page
+and redirect loops. Run it from `ghcr.io/openzim/zim-tools:latest`, not the host binary,
+which may be older than the libzim that wrote the file (§7.2).
 
-**Built and validated 2026-12-03** — `experiments/zimlint-validation/`.
+An earlier draft of this plan put a locally-written `zimlint` in that role. That was
+wrong, and expensively so: its dangling-link check reimplemented what `zimcheck` already
+does well, got it wrong in **five** separate ways, and invented **83% of the findings it
+reported** on the 1,000-page ZIM — 28,767 against 4,853 real. Every bug was found by
+asking `kiwix-serve`, none by reading the code, and two phase write-ups named the wrong
+thing as the most valuable fix outstanding on the strength of its output. That check has
+been deleted.
 
-The intended ground truth, the 2026-03 ZIM, **no longer exists**: `.hidden/dev/` 404s for
-both the file and the directory, and neither Kiwix catalog lists an SCP entry. The
-substitute is stronger: a ZIM built from the R0 synthetic site with `--pageLimit 21`, so the
-index links 60 pages while only 20 are captured, making *precision* measurable too and not
-just recall. Result: 40 flagged, zero false negatives, zero false positives; the complete
-ZIM stays clean at 363 links checked.
+`zimlint` now answers only the two questions that depend on what we **intended** to
+archive, which `zimcheck` structurally cannot know:
 
-Validating the reviewer before trusting it was not ceremony — the exercise found two bugs
-in it, both in the detection paths: a port in the host comparison hid every escaped link,
-and `_resolve` handed a `zim://` base to `urljoin`, which only resolves schemes it knows, so
-the dangling detector was dead code. A positive-only test would have reported a clean bill
-of health for a ZIM missing two thirds of its pages.
+1. **Did each seeded page's offset chain come out complete?** Are `/offset/1..N` all
+   present, with no gap, for the pages we actually seeded? This is the defect that
+   defeated every previous attempt on #402, and it needs the seed list
+   (`--seeded-slugs`). Phase 3: 19 chains, longest 9, **0 gaps**.
+2. **Does an absolute link point at a host we meant to archive?** `zimcheck --url_external`
+   flags absolute URLs but cannot tell a legitimate outbound citation from a page that
+   escaped the crawl. Phase 3: **16** such defects out of 210,810 links checked.
 
-**Behavioural finding:** warc2zim leaves an uncaptured in-scope link **absolute**, rather
-than rewriting it to a dangling relative path. So *escaped* is the primary detector, and it
-is precisely the symptom reported on #402 ("the main meat still links out to the internet");
-*dangling* remains a secondary check.
-
-Real-content validation moves to Phase 1, over a ZIM of 10 real SCP pages with known chains.
-
-Second mode: given `seeds.jsonl`, assert for each seed that offsets 1..N are all
-present, and flag chains that stopped at the depth cap (R2).
+The lesson generalises beyond this project: a bespoke checker competing with a maintained
+one is a liability, and the only part worth writing is the part encoding knowledge the
+maintained tool cannot have.
 
 ### 7.2 Standard checks
 

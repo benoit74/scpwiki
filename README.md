@@ -42,7 +42,7 @@ The chunking mechanism carries no SCP knowledge and is a candidate answer to
 | path | what |
 |---|---|
 | `docs/design.md` | the plan, the root-cause analysis, and every decision with its evidence |
-| `src/scpwiki/` | enumerator, chunker, chunk store, crawl config, runner, reporter, `zimlint` |
+| `src/scpwiki/` | enumerator, chunker, chunk store, crawl config, runner, reporter, and `zimlint` for the two checks `zimcheck` cannot do |
 | `experiments/` | each phase's findings, with a `run.sh` that reproduces it |
 | `tests/` | unit tests, including the properties the S3 cache depends on |
 
