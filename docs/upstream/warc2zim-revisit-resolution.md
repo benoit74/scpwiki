@@ -1,6 +1,6 @@
 # [warc2zim] Revisit records are dropped when their target's response is read later, losing pages
 
-> Filed as https://github.com/openzim/warc2zim/pull/516
+> Filed as https://github.com/openzim/warc2zim/pull/516 — **merged** 2026-12-04
 
 Found while working on the SCP wiki ([zim-requests#402](https://github.com/openzim/zim-requests/issues/402)).
 Fixes two related problems in revisit resolution. The first comes with a regression
