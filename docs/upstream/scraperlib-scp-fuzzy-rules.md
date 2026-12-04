@@ -3,11 +3,21 @@
 Driver: [zim-requests#402](https://github.com/openzim/zim-requests/issues/402), the English SCP
 wiki. Implemented in `rules/rules.yaml` with tests.
 
-This is English-only on purpose. The other branches do not have the problem: the French wiki
-(`fondationscp.wikidot.com`) has no alias host at all, and the Chinese one
-(`scp-wiki-cn.wikidot.com`) has `scpwikicn.com`, which **302-redirects** to it — an ordinary
-redirect warc2zim already handles. The English aliases need a rule precisely because they
-answer `200` instead of redirecting.
+This is English-only on purpose, checked rather than assumed:
+
+- **French** (`fondationscp.wikidot.com`) has no alias. Its home page and four articles link
+  only to the canonical host for their own content. `fondationscp.net` does resolve and answer
+  `200`, but it serves a parking page (`Prochainement disponible`), so canonicalising it onto
+  the wiki's paths would be actively wrong.
+- **Chinese** (`scp-wiki-cn.wikidot.com`) has `scpwikicn.com`, which **302-redirects** to it,
+  and no page we checked links to it at all. Even if one did, a redirect is enough: include the
+  alias in the crawl's scope and warc2zim turns the captured `302` into a ZIM redirect, so the
+  link resolves to the real entry. (`sigma9.scpwikicn.com`, which CN pages reference heavily,
+  is an asset CDN — also a scope matter, not a rule.)
+
+The English aliases need a rule precisely because they answer `200` instead of redirecting:
+the content is duplicated rather than pointed at, so there is no redirect for warc2zim to
+turn into anything.
 
 ## Problem
 
@@ -34,9 +44,11 @@ This is a correctness problem, not a size one: links that should resolve inside 
 
 Two deliberate choices:
 
-- **Anchored with `^`**, unlike most rules in this file, because it rewrites the *host*: an
-  unanchored match would also rewrite a lookalike such as `evil-scpwiki.com`. There is a test
-  for that.
+- **Anchored with `^`**, unlike most rules in this file, because it rewrites the *host* — and
+  that is not hypothetical. Sibling language branches live on subdomains of these very
+  domains: `ko.scp-wiki.net` appears in other branches' interwiki links, and an unanchored
+  match would rewrite the Korean wiki onto the English one. Tested, along with a lookalike
+  (`evil-scpwiki.com`).
 - **`unreplace_pattern` is the never-matching `(?!)`.** The forward rule cannot know which
   alias a canonical URL came from, and the overwhelming majority of `scp-wiki.wikidot.com` URLs
   were never aliased, so mapping them back would be wrong far more often than right. Leaving
