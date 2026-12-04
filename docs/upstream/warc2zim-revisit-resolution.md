@@ -58,8 +58,7 @@ We hit it reproducibly at the same record, twice.
 parameter makes genuinely different resources share one ZIM path, so a revisit chain is not
 guaranteed to be acyclic. Ours is a case in point: the SCP wiki embeds a per-page iframe whose
 URL carries `pagename`, a rule drops it, and a revisit for page A's frame referring to page B's
-frame then collapses onto a single path. With that rule active, 133 of 253 revisit pairs in a
-100-page crawl had distinct raw URLs normalising to one path.
+frame then collapses onto a single path.
 
 ### Fix
 
