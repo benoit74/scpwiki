@@ -24,6 +24,7 @@ def build_config(
     workers: int = 2,
     max_pages: int | None = None,
     repair: bool = False,
+    seed_slugs: list[str] | None = None,
 ) -> dict:
     """Build the crawl config for one chunk of `seeds`.
 
@@ -52,7 +53,8 @@ def build_config(
         # purely by chain walking.
         "scopeType": "custom",
         # No link following on a repair pass: see the `repair` note above.
-        "include": [] if repair else [profile.offset_include()],
+        # Otherwise follow only these seeds' own offset chains.
+        "include": [] if repair else [profile.offset_include(seed_slugs)],
         "exclude": profile.excludes,
         "depth": depth,
         "extraHops": 0,

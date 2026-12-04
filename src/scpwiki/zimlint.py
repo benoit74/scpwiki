@@ -26,7 +26,7 @@ from dataclasses import dataclass, field
 from html.parser import HTMLParser
 from pathlib import Path
 from posixpath import normpath
-from urllib.parse import urldefrag, urljoin, urlsplit
+from urllib.parse import unquote, urldefrag, urljoin, urlsplit
 
 # Attributes that carry a URL we care about for reader-visible navigation.
 URL_ATTRS = {"href", "src"}
@@ -43,7 +43,22 @@ def strip_namespace(path: str) -> str:
 
 def zim_path_for(host: str, path: str) -> str:
     """The ZIM path warc2zim would store `host` + `path` at."""
-    return f"{NAMESPACE_PREFIX}{host}{path or '/'}"
+    return decode_path(f"{NAMESPACE_PREFIX}{host}{path or '/'}")
+
+
+def decode_path(path: str) -> str:
+    """Percent-decode a ZIM path so the two spellings of one entry compare equal.
+
+    Wikidot namespaces pages with a colon, and a link to `component:theme` is
+    often written `component%3Atheme`. kiwix-serve decodes before lookup, so both
+    resolve to the same entry -- verified: `component:theme/1` and
+    `component%3Atheme/1` both return HTTP 200 from the same ZIM.
+
+    Comparing raw strings therefore invented dangling links. It accounted for the
+    bulk of the 28,767 reported on the 1,000-page ZIM, which was briefly mistaken
+    for the most valuable fix outstanding.
+    """
+    return unquote(path)
 
 
 class LinkExtractor(HTMLParser):
@@ -129,7 +144,7 @@ def scan(zim_path: Path, in_scope: list[str], canonical: str | None = None) -> R
     html_paths: list[str] = []
     for index in range(archive.all_entry_count):
         entry = archive.get_entry_by_id(index)
-        known.add(entry.path)
+        known.add(decode_path(entry.path))
         report.entries += 1
         if entry.is_redirect:
             continue
@@ -181,6 +196,8 @@ def scan(zim_path: Path, in_scope: list[str], canonical: str | None = None) -> R
             if split.scheme:
                 continue
             resolved = _resolve(path, link)
+            if resolved is not None:
+                resolved = decode_path(resolved)
             if resolved is not None and resolved not in known:
                 group = strip_namespace(resolved).split("/")[0] or "(root)"
                 report.dangling[group].append(f"{path} -> {link}")

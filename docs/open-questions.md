@@ -5,19 +5,23 @@ Phase 3 or the upstream drafts.
 
 ## 0. New from Phase 3
 
-- **Percent-encoded colons are now the biggest link defect**: ~19k dangling references to
-  `component%3Atheme/1` and `fragment%3A…` against entries stored under `component:theme`.
-  Same class as the Phase 2 avatar mismatch. Likely the highest-value remaining fix, and
-  probably a `python-scraperlib` normalisation question rather than ours.
-- **Narrow the `/code` exclusion.** It removes the `component:*/code/N` source pages that
-  components legitimately link to, which is self-inflicted dangling.
+- ~~Percent-encoded colons are the biggest link defect~~ — **withdrawn: that was a bug in
+  `zimlint`**, which compared raw paths without percent-decoding. kiwix-serve decodes before
+  lookup, so both spellings resolve. Fixed; 16,375 of the 28,767 reported dangling links were
+  invented. Real remainder is 12,392, of which ~1,792 are deliberate (blocked ads and foreign
+  file stores) and ~7,686 cosmetic (trailing slashes, Apple touch icons).
+- ~~Narrow the `/code` exclusion~~ — measured at **12** dangling links, not a priority.
+- **`styleFrame` theme variants: 2,584 dangling.** The one remaining item worth pursuing.
+  Possibly a side-effect of the new foreign-filestore block, since many theme URLs point at
+  other branches' `wdfiles` hosts — i.e. we may have blocked CSS that pages legitimately
+  need. Worth checking before Phase 4.
 - **Sandbox *page* hosts still leak** (`scp-sandbox-3.wikidot.com`, 1 entry, 5 MB). The
   negative-lookahead rule covers `*.wdfiles.com` only.
 - **`warc2zim` peak memory extrapolates to ~10–15 GiB** for the full branch. Worth landing
   the memory-optimal revisit fix (defer only failed revisits) before Phase 4 — happy to
   rework the patch that way.
-- **Phase 4 concurrency: `--parallel 2`.** At 3 there were zero crawler failures but ~4×
-  the partial captures; the repair passes cost more than the parallelism saves.
+- **Phase 4 concurrency: `--parallel 1`** (decided). At 3 there were zero crawler failures
+  but ~4× the partial captures; the repair passes cost more than the parallelism saves.
 
 ## 1. Licence for this repo
 

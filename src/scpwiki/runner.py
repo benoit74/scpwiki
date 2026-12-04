@@ -194,7 +194,8 @@ def _run_pass(
     `warc2zim` is handed.
     """
     config = build_config(
-        profile, seeds, collection, workers=workers, repair=repair
+        profile, seeds, collection, workers=workers, repair=repair,
+        seed_slugs=[seed.rstrip("/").rsplit("/", 1)[-1] for seed in seeds],
     )
     config_path = work / f"{collection}.{tag}.yaml"
     config_path.write_text(yaml.safe_dump(config, sort_keys=False, width=200))
@@ -447,9 +448,10 @@ def main(argv: list[str] | None = None) -> int:
         "--parallel",
         type=int,
         default=1,
-        help="chunks to crawl at once. Total concurrency against the site is "
-        "this times --workers, and Wikidot is fragile, so raise it deliberately "
-        "and watch the failure rate (default 1)",
+        help="chunks to crawl at once. Keep this at 1: measured at 3 it caused "
+        "zero crawler failures but roughly four times the partially captured "
+        "pages, and each of those costs a repair pass -- so it looks free by exit "
+        "code while being slower overall (default 1)",
     )
     parser.add_argument("--image", default="local-zimit-proc:latest")
     parser.add_argument(

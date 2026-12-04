@@ -68,3 +68,27 @@ def test_ads_are_blocked_on_both_passes():
         config = build_config(EN, SEEDS, "c", repair=repair)
         assert config["blockAds"] is True
         assert config["blockRules"] == EN.block_rules()
+
+
+def test_include_regex_is_restricted_to_the_chunks_own_seeds():
+    """Following any page's offsets pulled in chains nobody asked for.
+
+    59 of 78 offset chains in the 1,000-page Phase 3 ZIM had no base page, one
+    starting at offset 4, because the regex admitted any `/offset/N`. Restricting
+    it to the chunk's own slugs also makes a chunk's work bounded by its seed
+    list.
+    """
+    import re
+
+    config = build_config(
+        EN,
+        [EN.seed_url("scp-2998"), EN.seed_url("scp-4558")],
+        "c",
+        seed_slugs=["scp-2998", "scp-4558"],
+    )
+    rx = re.compile(config["include"][0])
+    assert rx.match("https://scp-wiki.wikidot.com/scp-2998/offset/1")
+    assert rx.match("http://www.scp-wiki.net/scp-4558/offset/5")
+    # another page's chain is no longer in scope
+    assert not rx.match("https://scp-wiki.wikidot.com/target-audience/offset/14")
+    assert not rx.match("https://scp-wiki.wikidot.com/scp-2998/offset/0")

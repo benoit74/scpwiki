@@ -120,3 +120,21 @@ def test_chain_check_ignores_pages_that_were_not_seeded(monkeypatch):
         Path("ignored"), ["scp-wiki.wikidot.com"], seeded={"scp-2998"}
     )
     assert set(filtered) == {"scp-wiki.wikidot.com/scp-2998"}
+
+
+def test_percent_encoded_paths_compare_equal_to_their_decoded_entry():
+    """kiwix-serve decodes before lookup, so zimlint must too.
+
+    Wikidot namespaces pages with a colon and links are often written with `%3A`.
+    Both `component:theme/1` and `component%3Atheme/1` return HTTP 200 from the
+    same ZIM, so comparing raw strings invented dangling links -- most of the
+    28,767 reported on the 1,000-page ZIM.
+    """
+    from scpwiki.zimlint import decode_path
+
+    assert decode_path("-/host/local--code/component%3Atheme/1") == (
+        "-/host/local--code/component:theme/1"
+    )
+    assert decode_path("-/host/a%20b.png") == "-/host/a b.png"
+    # already-decoded paths are unchanged, so the comparison is symmetric
+    assert decode_path("-/host/component:theme/1") == "-/host/component:theme/1"

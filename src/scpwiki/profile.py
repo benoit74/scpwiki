@@ -120,8 +120,25 @@ class Profile:
     def host_alternation(self) -> str:
         return "|".join(host.replace(".", r"\.") for host in self.all_hosts)
 
-    def offset_include(self) -> str:
-        return rf"^https?://({self.host_alternation()}){OFFSET_PATH}"
+    def offset_include(self, slugs: list[str] | None = None) -> str:
+        """Regex matching the offset pages we want link-following to reach.
+
+        Given `slugs`, it matches only *those* pages' offsets. Without them it
+        matches any page's, which pulled in the offset chains of pages that were
+        never seeded: 59 of 78 chains in the 1,000-page Phase 3 ZIM had no base
+        page, one starting at offset 4. Those are pages nobody asked for, their
+        navigation dangles, and they were most of the 3-5x gap between a chunk's
+        seed count and what it actually crawled.
+
+        Restricting to the chunk's own slugs also makes a chunk's work bounded by
+        its seed list, which "pages per chunk" otherwise is not.
+        """
+        if slugs:
+            pages = "|".join(re.escape(slug) for slug in sorted(set(slugs)))
+            path = rf"/({pages})/offset/[1-9][0-9]*/?$"
+        else:
+            path = OFFSET_PATH
+        return rf"^https?://({self.host_alternation()}){path}"
 
     def seed_url(self, slug: str) -> str:
         return f"https://{self.canonical_host}/{slug}"

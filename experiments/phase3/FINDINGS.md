@@ -99,14 +99,31 @@ seeds.
   that reached a URL. It is not a crawled page (the include regex requires digits); some JS
   built it and the browser fetched it, so it was captured as a *resource*. Harmless but ugly.
 
-**28,767 dangling links**, dominated by two causes, neither of which is the crawl:
+**Dangling links: 28,767 reported, 12,392 real.** The first figure was wrong, and the error
+was mine: `zimlint` compared raw resolved paths against raw entry paths without
+percent-decoding. Wikidot namespaces pages with a colon, and a link to `component:theme` is
+usually written `component%3Atheme` — **kiwix-serve decodes before lookup, so both
+`component:theme/1` and `component%3Atheme/1` return HTTP 200 from the same ZIM.** Decoding
+before comparison removed **16,375 invented findings (57%)**. This had been written up as
+the most valuable fix outstanding; it was a bug in the reviewer.
 
-- **Percent-encoded colons.** References to `component%3Atheme/1` and
-  `fragment%3A…/SCP8108.mp3` against entries stored under `component:theme`. The same
-  encoding-mismatch class seen with the avatars in Phase 2, now at ~19k occurrences across
-  two hosts. This looks like the single highest-value remaining fix.
-- **Our own `/code` exclusion**, which removes the `component:*/code/N` source pages that
-  these components link to. Self-inflicted; the exclusion should be narrowed.
+The 12,392 that remain, fully accounted for:
+
+| count | what | verdict |
+|---|---|---|
+| 5,047 | `..` / parent-directory links resolving to `…/scp-2998/` with a trailing slash | real, cosmetic; known class (zimit has `test_trailing_slash_redirect.py`) |
+| 2,639 | `local--iosicon/*` Apple touch icons | never fetched by any browser, so never captured |
+| 2,584 | `styleFrame.html?…theme=<url>` variants | a theme whose CSS we did not capture |
+| 1,288 | `s.nitropay.com` references | **intended**: blocked by our ad rules, the HTML reference remains |
+| 504 | `scp-sandbox-3.wdfiles.com` and other branches' file stores | **intended**: blocked by the foreign-filestore rule |
+| 314 | images | to characterise |
+| 12 | `component:*/code/N` | our own `/code` exclusion — a far smaller effect than first claimed |
+| 4 | author avatars | the Phase 2 repair fixed nearly all of these |
+
+So **~1,792 are deliberate** consequences of blocking decisions, and **~7,686 are cosmetic**
+(trailing slashes and icons no browser requests). The one genuinely worth pursuing is
+`styleFrame` at 2,584 — which may itself be a side-effect of the new foreign-filestore
+block, since many theme URLs point at other branches' `wdfiles` hosts.
 
 ## One self-inflicted failure worth recording
 
