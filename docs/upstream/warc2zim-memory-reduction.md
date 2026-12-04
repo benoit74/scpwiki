@@ -1,5 +1,7 @@
 # [warc2zim] Reduce memory consumption on very large websites, if it ever becomes a constraint
 
+> Filed as https://github.com/openzim/warc2zim/issues/517
+
 Not a problem today — filing it so the ceiling is written down somewhere rather than
 rediscovered. Noticed while sizing a conversion of the SCP wiki
 ([zim-requests#402](https://github.com/openzim/zim-requests/issues/402)), ~25,500 pages.
