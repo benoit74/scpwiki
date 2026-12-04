@@ -3,7 +3,8 @@
 > Filed as https://github.com/openzim/warc2zim/pull/516
 
 Found while working on the SCP wiki ([zim-requests#402](https://github.com/openzim/zim-requests/issues/402)).
-Two related problems in revisit resolution; both have a fix and a regression test ready.
+Fixes two related problems in revisit resolution. The first comes with a regression
+test that reproduces the production symptom against current `main`.
 
 ## 1. Silent page loss
 
