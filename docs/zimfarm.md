@@ -77,3 +77,51 @@ with wanting one ZIM per branch.
 - **`--fail-on-incomplete` should be on** for a production run: ~80% of chunks have at least
   one partially captured page, and shipping a ZIM with known gaps is what the quality gate
   objects to.
+
+## The Phase 4 seed list, as uploaded
+
+Built 2026-12-04 from the Crom API and uploaded to the zimit chunk bucket. The file is
+**not** under the chunk cache prefix: a lifecycle rule expiring cached chunks must not take
+the seed list with it.
+
+```
+s3://org-kiwix-dev-zimitchunks/seeds/scp-wiki-en.jsonl
+```
+
+25,525 lines, 1.87 MB, JSONL in the form zimit's `parse_seed_file()` reads:
+
+```json
+{"url": "https://scp-wiki.wikidot.com/", "version": "291"}
+```
+
+Three things were done to Crom's output, each of which matters:
+
+- **`https://`, not the `http://` Crom returns.** The site answers `308` on http, so the
+  original URLs would have cost 25,525 redirects before a single page was served. ZIM paths
+  drop the scheme, so nothing downstream changes.
+- **The wiki front page is first.** zimit passes `seeds[0]` to warc2zim as `--url`, which
+  makes it the ZIM's main page ; Crom's output is alphabetical, so unsorted the main page
+  would have been `001-blank-i`, an SCP proposal. The front page is served with `200` both
+  at `/` and at `/main`, and in-page links use both, so both are in the list with `/` first.
+- **`revision_count` renamed to `version`**, the opaque field zimit folds into the chunk
+  cache key, and everything else dropped (9.30 MB → 1.87 MB, fetched at crawl start).
+
+Validated through zimit's own code rather than by inspection: `parse_seed_file()` reads
+25,525 seeds each with a version, `chunk_seeds()` yields **265 chunks** (min 25, mean 96.3,
+max 334) with the front page in chunk 0, every seed preserved in order, and bumping one
+page's version changes only its own chunk's cache key.
+
+**The bucket is private** — an unauthenticated GET of that URL returns `403`. So the signed
+seed-file fetch from openzim/zimit#632 is a prerequisite for Phase 4, not an optimisation.
+Pass the seed file as a full URL and zimit signs it because the endpoint and bucket match
+the configured credentials:
+
+```
+seed_file = https://s3.us-west-1.wasabisys.com/org-kiwix-dev-zimitchunks/seeds/scp-wiki-en.jsonl
+s3_url_with_credentials = <Zimfarm secret>
+chunk_size = 100
+custom_css = assets/scp-custom.css
+```
+
+Regenerate with `python -m scpwiki.crom en --output data/seeds-en-phase4.jsonl`; the
+transformation above is not yet scripted, which it should be before Phase 5.
