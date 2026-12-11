@@ -1,0 +1,96 @@
+/* Hide the parts of ganjoor.net that cannot work inside a ZIM.
+ *
+ * Passed to warc2zim as --custom-css, so it applies to every page.
+ *
+ * Every rule is `display: none !important`: the site writes inline styles on
+ * some of these (the login modal is toggled by `style.display`), and an inline
+ * style beats any stylesheet rule without `!important`.
+ *
+ * Selectors verified in a headless browser against the built ZIM -- not the live
+ * site -- on poem, poet and home pages, at 360, 411, 768, 1024, 1280 and 1920 px
+ * wide. What is deliberately NOT hidden is listed at the end.
+ */
+
+/* --- Server-side search ------------------------------------------------- */
+
+/* The masthead search: `<form action="/search" method="get">`, plus the
+ * advanced-search trigger and summary that sit in the same cluster. `/search`
+ * is a server query, so nothing it submits can resolve offline.
+ *
+ * Targeted by the cluster class rather than the form id, because the id differs
+ * between page types (`searchform`, and `searchhorm` on the home page). */
+.ganjoor-search-cluster {
+  display: none !important;
+}
+
+/* "جستجوی معنایی" -- semantic search, which asks a server to find a poem from a
+ * description of its meaning. A floating launcher plus the panel it opens. */
+#ss-widget-launcher,
+#ss-widget-backdrop,
+#ss-widget-panel {
+  display: none !important;
+}
+
+/* --- Account ------------------------------------------------------------ */
+
+/* "ورود کاربر / نام‌نویسی" (log in / register) and the modal it opens, which
+ * POSTs to `?handler=Login`. The trigger is the only `.pagebutton` that is also
+ * `.cursor-pointer`, i.e. a JS control rather than a link ; the other
+ * `.pagebutton`s are real links and are left alone here. */
+a.cursor-pointer.pagebutton,
+#id01.modal {
+  display: none !important;
+}
+
+/* --- Panels filled in at view time -------------------------------------- */
+
+/* Visit statistics, fetched from the site's API when the tab is opened, so
+ * offline the tab leads to a spinner that never resolves. Its loader, its
+ * placeholder, and the tab link itself. */
+#load-7daysvisits,
+/* written as an attribute selector because a CSS identifier may not start with a
+ * digit: `#7daysvisits-placeholder` is invalid, and one invalid selector in a
+ * comma-separated list discards the whole rule -- which silently un-hid the two
+ * valid selectors beside it */
+[id="7daysvisits-placeholder"],
+.poemtablinks:has(a[href="#7daysvisits"]) {
+  display: none !important;
+}
+
+/* Comments. `#discussions` is served empty and populated from the API at view
+ * time, so the panel stays blank offline. The empty div is invisible anyway ;
+ * what needs hiding is the tab link that leads to it. */
+.poemtablinks:has(a[href="#discussions"]) {
+  display: none !important;
+}
+
+/* --- Links the crawl cannot have captured ------------------------------- */
+
+/* "all quotes" and "view and suggest images" on a poet page point at
+ * `/quotes?p=…` and `/photos?p=…`. A crawl excluding query-string URLs -- which
+ * is what keeps this site's URL space finite -- never captures them, so these
+ * links dangle. Remove the rule if the recipe stops excluding `?`. */
+a.pagebutton.comments-link {
+  display: none !important;
+}
+
+/* --- Deliberately NOT hidden -------------------------------------------- */
+
+/* Checked, and working offline:
+ *
+ * - `#inline-search` and `#fake-inline-search`: in-page highlighting, bound to
+ *   `inlineHighlight()` / `displayMainInlineSearch()`. Pure client-side, and the
+ *   only search a reader still has -- so hiding these would remove the
+ *   replacement for the search box above, not just a broken control.
+ * - `.summaries-copy-button`: copies to the clipboard, no server involved.
+ * - The other poem tabs (`#pretab`, `#literary`, `#words`, `#manuscripts`,
+ *   `#qpoems`, `#rpoems`, `#songs`): their content is in the capture. The
+ *   literary one is fetched by a scroll-triggered observer during the crawl,
+ *   which is why the crawl needs autoscroll to run at all.
+ * - `#main-navbar` and `#footer`: navigation, and the only way around the ZIM.
+ * - The theme toggle, which is client-side.
+ *
+ * Not fixable here: `track.kntr.ir` analytics beacons are POSTed on every page
+ * and 404 in the ZIM. They are invisible, so CSS cannot help -- block them at
+ * crawl time with a block rule instead.
+ */
